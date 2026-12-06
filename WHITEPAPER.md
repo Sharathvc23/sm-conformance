@@ -45,13 +45,15 @@ A badge binds five facts about one run of a conformance suite into a single sign
 
 The envelope is plain JSON: a `payload` carrying those facts, plus `signed_by`, `signed_at`, and a `signature` over the canonical encoding of the payload. The wire format is documented in [`SPEC.md`](./SPEC.md) §4–§8.
 
+A badge is kept and re-verified long after it was signed, so it has to outlive the signature scheme it was signed with. The Ed25519 signature can therefore be accompanied by a post-quantum one — ML-DSA (FIPS 204) — carried inside the signed payload at its extension point. Ed25519 is not replaced, the identity stays the Ed25519 `did:key`, and a verifier that has never heard of the second signature still accepts the badge; a verifier that has can require it, and is told separately whether each signature verified, was wrong, or was not checked. See [`SPEC.md`](./SPEC.md) §16.
+
 A badge is intentionally protocol-neutral. It applies anywhere a runtime claims to implement a versioned protocol and a third party needs to check that claim — agent registries, vendor onboarding gates, regulator audit trails, downstream-agent capability negotiation, and any other setting where *"did this runtime really pass, and against what"* is a question worth answering.
 
 ## 3. Why Conformance Is a Separate Primitive
 
 The natural reaction to "every protocol ships a conformance suite" is to assume each protocol also bakes its own badge format and verifier. The argument against that conflation:
 
-- **The mechanism is identical across protocols.** Signing a run result, canonicalizing it deterministically, pinning it to a corpus digest, and verifying the signature against a `did:key` — none of this is protocol-specific. ARP, AAE, and `sm-locp` would each re-implement byte-for-byte the same envelope. Duplicating a shared mechanism inside each consumer forks a standard that should be one thing.
+- **The mechanism is identical across protocols.** Signing a run result, canonicalizing it deterministically, pinning it to a corpus digest, and verifying the signature against a `did:key` — none of this is protocol-specific. ARP, AAE and every other Protocol would each re-implement byte-for-byte the same envelope. Duplicating a shared mechanism inside each consumer forks a standard that should be one thing.
 - **One mechanism, many protocols.** A single badge format lets a registry verify badges from any protocol with one verifier, and lets a runtime that implements several protocols ship one kind of artefact. The protocols supply vectors and criteria; they should not each ship a verifier.
 - **Verification ages independently.** The badge envelope is anchored to a small, slow-moving set of primitives — Ed25519, canonical JSON, SHA-256, `did:key`. Individual protocols version on their own, faster cadence. Separating them lets each move at its natural speed.
 
@@ -108,11 +110,11 @@ The portfolio organizes into four trust tiers, each aligned with a Project NANDA
   |   sm-attest-auditor                                       |      |                 |
   +--------------------------- ↑ AAE envelopes ---------------+      |  sm-conformance |
   |                      BEHAVIORAL TRUST                     |  ←   |                 |
-  |   sm-locp (emits AAEs) · sm-airlock · sm-enclave          |      |  every Protocol |
+  |   sm-airlock · sm-enclave                                 |      |  every Protocol |
   +-----------------------------------------------------------+      |  defines its    |
   |                         MODEL TRUST                       |  ←   |  own vectors;   |
-  |   sm-model-provenance · sm-model-card ·                   |      |  this turns     |
-  |   sm-model-integrity-layer · sm-model-governance          |      |  "passed them"  |
+  |   sm-model-provenance · sm-model-card                     |      |  this turns     |
+  |                                                           |      |  "passed them"  |
   +-----------------------------------------------------------+      |  into a signed, |
   |                         FEDERATION                        |  ←   |  offline-       |
   |   sm-bridge — registry endpoints, Quilt delta sync        |      |  verifiable     |
@@ -128,7 +130,7 @@ The handoffs are well-defined. A Protocol supplies the vectors; `sm-conformance`
 
 | Producer | Output | Consumer |
 |---|---|---|
-| any Protocol (`arp`, AAE, `sm-locp`) | vectors + conformance criteria | the runtime under test, which runs them |
+| any Protocol (`arp`, AAE) | vectors + conformance criteria | the runtime under test, which runs them |
 | the runtime under test | a signed `.nanda/conformance.json` badge via `sm-conformance` | a registry, vendor gate, or regulator |
 | a neutral lab / attested CI | a counter-signed or pipeline-attested badge | a registry admitting the runtime to a federation |
 
@@ -148,6 +150,8 @@ Items deferred from v0.1, in rough priority order:
 2. **A conformance registry.** A registry at `labs.stellarminds.ai/conformance` whose admission is gated on a lab re-run, counter-signed badge, or trusted CI attestation — never a bare self-signature.
 3. **Multi-language reference verifiers.** The vectors are language-agnostic; reference verifiers in TypeScript, Go, and Rust would let non-Python runtimes verify badges natively.
 
+4. **A post-quantum counter-signature.** A badge can carry an ML-DSA signature next to its Ed25519 one (SPEC.md §16). The lab counter-signature (rung 2) cannot yet: its signed payload has no extension point, so adding one needs a change existing verifiers do not tolerate, and verifiers would have to upgrade before labs issue.
+
 The canonical encoding is RFC 8785 (JCS) over a constrained value space, and schema validation is load-bearing on the verify path (SPEC.md §6, §9) — both shipped in v0.1.
 
 ## 10. Related Packages
@@ -155,12 +159,11 @@ The canonical encoding is RFC 8785 (JCS) over a constrained value space, and sch
 | Package | Role |
 |---|---|
 | [`arp`](https://github.com/Sharathvc23/sm-arp) | Agency Receipt Protocol — first consumer; defines receipt vectors, points here for its badge |
-| [`sm-locp`](https://github.com/Sharathvc23/sm-locp) | Open Compliance Protocol — defeasible-logic engine + W3C VC issuance. Defines its own vectors. |
 | [`sm-attest-viewer`](https://github.com/Sharathvc23/sm-attest-viewer) | Reference renderer for AAE action-envelope streams. |
 | [`sm-bridge`](https://github.com/Sharathvc23/sm-bridge) | NANDA-compatible registry endpoints + Quilt delta sync — a natural consumer of badges at admission. |
 
 ---
 
-*First published: 2026-05-31 | Last modified: 2026-05-31*
+*First published: 2026-05-31 | Last modified: 2026-12-06*
 
 *Personal research contributions aligned with [Project NANDA](https://projectnanda.org) standards. [Stellarminds.ai](https://stellarminds.ai)*

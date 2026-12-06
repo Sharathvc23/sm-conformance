@@ -12,6 +12,10 @@ library caller who stopped at ``verify_envelope`` admitted failing runs.
 order, and the CLI is a thin argument parser over it. It returns a
 :class:`BadgeVerdict` on success and raises :class:`VerificationError` (or
 :class:`CountersignError` for a rung-2 signature failure) otherwise.
+
+A badge MAY carry post-quantum signatures next to its Ed25519 signature
+(SPEC.md §16). ``verify_badge(..., pq_policy=...)`` decides what is required of
+them, and the verdict reports the two signatures separately.
 """
 
 from __future__ import annotations
@@ -19,15 +23,21 @@ from __future__ import annotations
 import datetime as dt
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
+from sm_conformance import pq as _pq
 from sm_conformance.badge import (
     RUN_BUILD_KEY,
     SUITE_CODE_DIGEST_KEY,
+    PQVerificationError,
     VerificationError,
-    verify_envelope,
+    verify_signatures,
 )
-from sm_conformance.countersign import is_countersigned, verify_countersigned
+from sm_conformance.countersign import is_countersigned, verify_countersigned_signatures
+from sm_conformance.pq import PQKeyResolver
+
+if TYPE_CHECKING:
+    from sm_signing import BindingStore
 
 #: Default tolerance for a timestamp that lies *ahead* of the verifier's clock.
 #: Honest producers and verifiers disagree by seconds, not days; anything beyond
@@ -53,6 +63,17 @@ class BadgeVerdict:
     passed, in order, so a caller — or a log line — can see which assurances the
     verdict actually rests on rather than inferring them from the options it
     thinks it passed.
+
+    The ``pq_*`` fields report the badge's optional post-quantum signatures
+    (SPEC.md §16) separately from the Ed25519 one, and never change the verdict
+    on their own: a verdict with ``pq_status == "not-checked"`` rests on the
+    Ed25519 signature only. ``"pq_signature"`` appears in ``gates``, and
+    ``pq_verified`` is ``True``, only when a post-quantum signature verified under
+    a key the verifier vouches for (``pq_key_source`` ``resolver`` or ``pinned``);
+    a signature that verified only under the badge's own ``pub`` is reported as
+    ``pq_status == "verified"`` with ``pq_key_source == "inline"``, and is neither.
+    For a counter-signed badge they describe the inner badge; the
+    counter-signature is Ed25519 only.
     """
 
     payload: dict[str, Any]
@@ -61,6 +82,34 @@ class BadgeVerdict:
     countersigned_by: str | None
     method: str | None
     gates: tuple[str, ...]
+    #: The Ed25519 signature(s) verified. Always true on a verdict.
+    classical_ok: bool = True
+    #: The badge carries the post-quantum container.
+    pq_present: bool = False
+    #: ``"verified"`` / ``"failed"`` / ``"not-checked"``. Not-checked is not verified.
+    pq_status: str = _pq.PQ_NOT_CHECKED
+    #: Why ``pq_status`` is what it is (SPEC.md §16.6).
+    pq_reason: str = _pq.PQ_NOT_EVALUATED
+    #: One sentence about the post-quantum outcome, for a human.
+    pq_detail: str = ""
+    #: ``"resolver"`` / ``"pinned"`` / ``"inline"``: where the ML-DSA key behind
+    #: ``pq_status`` came from. ``"inline"`` means nobody but the badge vouched for it.
+    pq_key_source: str | None = None
+    #: The binding store held a pin for the signer, so a verified signature from
+    #: the pinned key was required, under ``auto`` as well as ``pq-required``.
+    pq_pin_required: bool = False
+
+    @property
+    def pq_verified(self) -> bool | None:
+        """``True`` verified under a key the verifier vouches for (``pq_key_source``
+        ``resolver`` or ``pinned``), ``False`` failed, ``None`` otherwise: not
+        checked, or verified only under the badge's own ``pub``, which anyone who
+        can forge the Ed25519 signature can produce."""
+        if _pq.is_trusted_verified(self.pq_status, self.pq_key_source):
+            return True
+        if self.pq_status == _pq.PQ_FAILED:
+            return False
+        return None
 
 
 def parse_rfc3339_utc(value: Any, field: str) -> dt.datetime:
@@ -114,6 +163,11 @@ def verify_badge(
     require_method: str | None = None,
     trusted_signers: Iterable[str] | None = None,
     now: dt.datetime | None = None,
+    pq_policy: str = "auto",
+    pq_key_resolver: PQKeyResolver | None = None,
+    pq_binding_store: BindingStore | None = None,
+    pq_trust_inline_pub: bool = False,
+    pq_pin_new: bool = False,
 ) -> BadgeVerdict:
     """Verify a badge **and** apply the admission gates of SPEC.md §9.
 
@@ -132,34 +186,95 @@ def verify_badge(
     ``now`` is the verifier's clock (default: the system UTC clock); injectable
     so the freshness and skew gates are testable without sleeping.
 
+    **Post-quantum signatures (SPEC.md §16).** Right after the Ed25519
+    signature(s) and schema, a badge that carries ML-DSA signatures is checked
+    under ``pq_policy``: ``"auto"`` (default) — a container that can be checked
+    must verify, one that cannot (no ``pq`` extra, or no key) leaves the badge
+    accepted on its Ed25519 signature with ``pq_status == "not-checked"``;
+    ``"pq-required"`` — a post-quantum signature must verify under a key this
+    verifier trusts **for the badge's signer**, from ``pq_key_resolver`` or
+    pinned for the signer in ``pq_binding_store`` (the badge's own ``pub`` is not
+    such a key unless ``pq_trust_inline_pub``, and even then only for a signer
+    with no key in the resolver and no pin), and a missing container, key or
+    ``pq`` extra rejects; ``"classical"`` — the container is ignored.
+    ``pq_key_resolver(issuer, alg, kid)`` is asked about the badge's own
+    ``signed_by`` only: a key it holds for another signer is not a key for this
+    one. For a signer that has a pin in ``pq_binding_store``, ``"auto"`` is as
+    strict as ``"pq-required"``. See :func:`sm_conformance.verify_signatures` for
+    the full rules. For a counter-signed badge the same policy, resolver, store
+    and switches govern the inner badge; the counter-signature is Ed25519 only.
+
+    The store is only read unless ``pq_pin_new=True``. Then the signer's key is
+    pinned **after every gate of this function has passed**, as its last act: a
+    badge that is rejected for any reason (a failing run, a stale or forward-dated
+    badge, a wrong corpus, a missing counter-signature, ...) leaves no pin.
+
     Returns a :class:`BadgeVerdict`. Raises :class:`VerificationError` when any
-    gate refuses the badge, or :class:`CountersignError` when a counter-signed
-    envelope's own signature or shape is invalid.
+    gate refuses the badge — :class:`sm_conformance.PQVerificationError`, a
+    subclass with ``stage == "pq_signature"``, when it is the post-quantum policy
+    that refuses — or :class:`CountersignError` when a counter-signed envelope's
+    own signature or shape is invalid. Nothing in ``envelope`` makes this
+    function fail in any other way: a member of the wrong type, of hostile size
+    or depth is a rejection. An unknown ``pq_policy``, a non-``bool``
+    ``pq_trust_inline_pub`` / ``pq_pin_new`` and ``pq_pin_new`` without a store
+    raise ``ValueError`` / ``TypeError``; they are the caller's mistakes.
     """
     if require_method is not None and require_method not in _METHOD_RANK:
         raise ValueError(
             f"require_method must be one of {tuple(_METHOD_RANK)}, got {require_method!r}"
         )
+    _pq.check_args(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)
     clock = now if now is not None else dt.datetime.now(dt.UTC)
     if clock.tzinfo is None:
         raise ValueError("now must be a timezone-aware datetime")
     gates: list[str] = []
+    if not isinstance(envelope, dict):
+        raise VerificationError("envelope must be an object")
 
-    # (1)–(5) signature(s) + load-bearing schema. verify_countersigned verifies the
-    # inner badge too and returns the inner payload.
+    # Pin last (§16.7). The signature check below is where a key to pin is
+    # chosen, but the gates that follow can still reject the badge, so what it
+    # would pin is held back and written only at the very end.
+    deferred: _pq.DeferredPins | None = None
+    store: BindingStore | None = pq_binding_store
+    if pq_pin_new and pq_binding_store is not None:
+        deferred = _pq.DeferredPins(pq_binding_store)
+        store = cast("BindingStore", deferred)
+
+    # (1)–(5) signature(s) + load-bearing schema, then the post-quantum policy
+    # (§16.4). verify_countersigned_signatures verifies the inner badge too and
+    # reports on it. Both paths get the same policy, resolver, store and switches.
     countersigned = is_countersigned(envelope)
     if countersigned:
-        payload = verify_countersigned(envelope)
-        signed_by = envelope["payload"]["badge"]["signed_by"]
+        signatures = verify_countersigned_signatures(
+            envelope,
+            pq_policy=pq_policy,
+            pq_key_resolver=pq_key_resolver,
+            pq_binding_store=store,
+            pq_trust_inline_pub=pq_trust_inline_pub,
+            pq_pin_new=pq_pin_new,
+        )
         countersigned_by: str | None = envelope["countersigned_by"]
         method: str | None = envelope["payload"].get("method")
         gates.append("countersignature")
     else:
-        payload = verify_envelope(envelope)
-        signed_by = envelope["signed_by"]
+        signatures = verify_signatures(
+            envelope,
+            pq_policy=pq_policy,
+            pq_key_resolver=pq_key_resolver,
+            pq_binding_store=store,
+            pq_trust_inline_pub=pq_trust_inline_pub,
+            pq_pin_new=pq_pin_new,
+        )
         countersigned_by = None
         method = None
+    payload = signatures.payload
+    signed_by = signatures.signed_by
     gates.append("signature")
+    # Claimed only when a post-quantum signature verified under a key the verifier
+    # vouches for: "not checked" is not a gate that passed, and neither is a
+    # signature under a key that only the badge itself carries.
+    if _pq.is_trusted_verified(signatures.pq_status, signatures.pq_key_source):
+        gates.append("pq_signature")
 
     # (6) corpus pin.
     if expected_suite_digest is not None:
@@ -309,6 +424,19 @@ def verify_badge(
         if require_countersigned:
             gates.append("countersigned")
 
+    # Every check has accepted the badge. Only now may a pin be written.
+    if deferred is not None:
+        conflict = deferred.commit()
+        if conflict is not None:
+            # Another verification pinned a different key for this signer first.
+            raise PQVerificationError(
+                conflict,
+                pq_present=signatures.pq_present,
+                pq_status=_pq.PQ_FAILED,
+                pq_reason="binding-mismatch",
+                pq_pin_required=True,
+            )
+
     return BadgeVerdict(
         payload=payload,
         signed_by=signed_by,
@@ -316,4 +444,11 @@ def verify_badge(
         countersigned_by=countersigned_by,
         method=method,
         gates=tuple(gates),
+        classical_ok=signatures.classical_ok,
+        pq_present=signatures.pq_present,
+        pq_status=signatures.pq_status,
+        pq_reason=signatures.pq_reason,
+        pq_detail=signatures.pq_detail,
+        pq_key_source=signatures.pq_key_source,
+        pq_pin_required=signatures.pq_pin_required,
     )

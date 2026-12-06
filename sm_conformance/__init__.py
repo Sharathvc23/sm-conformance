@@ -12,6 +12,14 @@ Public surface::
 ``verify_badge`` is the admission gate (signature + schema + SPEC.md §9 gates);
 ``verify_envelope`` / ``verify_countersigned`` are the signature-only primitives
 beneath it and do **not** gate on the run result.
+
+A badge MAY also carry post-quantum (ML-DSA) signatures next to the Ed25519 one
+(SPEC.md §16): ``build_badge(..., pq_signer=...)`` adds them, ``verify_badge(...,
+pq_policy=...)`` says what a verifier requires of them. Both need the optional
+``pq`` extra (``pip install 'sm-conformance[pq]'``); without it this package
+imports and behaves as before. A trusted ML-DSA key is trusted for one signer:
+``pq_key_resolver`` is called as ``(issuer, alg, kid)``, and
+``pq_issuer_key_resolver`` builds one from a map of signers to keys.
 """
 
 from __future__ import annotations
@@ -27,6 +35,8 @@ from sm_conformance.badge import (
     RUN_TARGET_KEY,
     SUITE_CODE_DIGEST_KEY,
     CanonicalizationError,
+    PQVerificationError,
+    SignatureReport,
     VerificationError,
     build_badge,
     canonical_json,
@@ -36,15 +46,33 @@ from sm_conformance.badge import (
     derive_exit_status,
     load_signing_key,
     parse_did_key,
+    pq_signing_input,
     run_extensions,
     sign_envelope,
     verify_envelope,
+    verify_signatures,
 )
 from sm_conformance.countersign import (
     CountersignError,
+    CountersignPQError,
     counter_sign,
     is_countersigned,
     verify_countersigned,
+    verify_countersigned_signatures,
+)
+from sm_conformance.pq import (
+    PQ_EXTENSION_KEY,
+    PQ_KEY_SOURCES,
+    PQ_POLICIES,
+    PQ_PROFILE,
+    PQ_SIGNER_KEY,
+    PQ_STATUSES,
+    PQKeyIssuerError,
+    PQKeyNotEnrolledError,
+    PQKeyResolver,
+    PQUnavailableError,
+    pq_available,
+    pq_issuer_key_resolver,
 )
 from sm_conformance.verify import (
     DEFAULT_MAX_FUTURE_SKEW_S,
@@ -91,5 +119,24 @@ __all__ = [
     "counter_sign",
     "is_countersigned",
     "verify_countersigned",
+    # optional post-quantum signatures (SPEC.md §16) — need the `pq` extra to check
+    "PQ_EXTENSION_KEY",
+    "PQ_KEY_SOURCES",
+    "PQ_POLICIES",
+    "PQ_PROFILE",
+    "PQ_SIGNER_KEY",
+    "PQ_STATUSES",
+    "CountersignPQError",
+    "PQKeyIssuerError",
+    "PQKeyNotEnrolledError",
+    "PQKeyResolver",
+    "PQUnavailableError",
+    "PQVerificationError",
+    "SignatureReport",
+    "pq_available",
+    "pq_issuer_key_resolver",
+    "pq_signing_input",
+    "verify_countersigned_signatures",
+    "verify_signatures",
     "__version__",
 ]
