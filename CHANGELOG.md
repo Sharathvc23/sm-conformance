@@ -1,5 +1,61 @@
 # Changelog
 
+## v0.5.0 — Optional post-quantum (ML-DSA) signatures on badges
+
+A badge is a long-lived signed record. It can now carry an ML-DSA (FIPS 204) signature
+next to its Ed25519 signature, and a verifier can say what it requires of it. Additive:
+`schema_version` stays 1, the schemas are byte-identical, the Ed25519-only vectors are
+byte-identical, and a badge built without the new argument is byte-for-byte what 0.4.0
+built. Normative text: SPEC §16.
+
+- **Wire.** Two keys of `payload.extensions`, the badge's existing extension point:
+  `stellarminds.ai.hybrid_signatures`, the container `{"v": 1, "signatures": [{"alg",
+  "kid", "sig", "pub"?}]}`, and `stellarminds.ai.hybrid_signer`, the signing `did:key`
+  repeated inside the signed payload (`signed_by` is outside it, and the ML-DSA signature
+  must say whose badge it signs). ML-DSA signs first, over `sm-signing/hybrid/v1` ‖ `0x00`
+  ‖ the canonical payload without any `sig`; Ed25519 then signs the payload as always.
+- **Existing verifiers are unaffected.** They see two more extension keys, which SPEC
+  §5.2 already tells them to preserve and not fail on. Checked against the real wheels:
+  0.3.1, 0.3.2 and 0.4.0 accept all twelve stored hybrid vectors
+  (`tests/compat/released_verifier.py`). Issuers do not need to wait for verifiers.
+- **Issue.** `build_badge(..., pq_signer=, include_pq_pub=True)` and
+  `sign_envelope(..., pq_signer=, include_pq_pub=True)`.
+- **Verify.** `verify_badge`, `verify_envelope`, `verify_countersigned` and the new
+  `verify_signatures` / `verify_countersigned_signatures` take `pq_policy` (`"classical"`,
+  `"auto"` — the default —, `"pq-required"`), `pq_key_resolver`, `pq_binding_store`,
+  `pq_trust_inline_pub` and `pq_pin_new`. `auto`: a post-quantum signature that can be
+  checked must verify; one that cannot leaves the badge accepted on Ed25519 and reported
+  `not-checked`. `pq-required`: one must verify under a key the verifier trusts (its
+  resolver, or the pin for the signer) — a key that only the badge's own `pub` vouches
+  for does not count; missing container, key or extra all reject. The resolver is always
+  consulted and wins over `pub`; verification never pins unless `pq_pin_new=True`; a pin
+  makes `auto` as strict as `pq-required` for that signer; container sizes, counts and
+  depth are bounded.
+- **Reporting.** `BadgeVerdict` (and the new `SignatureReport`) gain `classical_ok`,
+  `pq_present`, `pq_status`, `pq_reason`, `pq_detail`, `pq_key_source`,
+  `pq_pin_required` and `pq_verified`; `"pq_signature"` is in `gates` only when a
+  post-quantum signature verified. A post-quantum rejection raises the new
+  `PQVerificationError` (a `VerificationError`, `stage == "pq_signature"`); from
+  `verify_countersigned` it is a `CountersignPQError`, which is also a `CountersignError`.
+- **CLI.** `--pq-policy`, `--pq-trusted-key-file`, `--pq-trust-inline-pub`. Output for a
+  badge without a container is unchanged.
+- **Optional dependency.** New extra `pq = ["sm-signing[pq]>=0.3.1"]`; core dependencies
+  are unchanged. Without it the package imports and behaves as before: a container is
+  `not-checked` / `backend-unavailable` under `auto` and rejected under `pq-required`,
+  and issuing a hybrid badge raises `PQUnavailableError`.
+- **Counter-signature.** The policy governs the inner badge. The lab's counter-signature
+  stays Ed25519 only: the counter-signed payload has no extension point and existing
+  verifiers reject any new member there (SPEC §16.8).
+- **Vectors.** `tests/fixtures/pq/` — twelve stored hybrid vectors (ML-DSA signing is
+  randomized) with per-policy expectations; generator `sm_conformance._pq_badge_vector_gen`.
+- **Hardening.** A payload nested deeper than the interpreter can walk is now a
+  `VerificationError` on the verify path; it used to escape as `RecursionError`.
+
+Docs: SPEC §16 (new) and pointers in §2, §5.2, §7, §9, §12.1, §13, §14, §15; README;
+THREATMODEL (TCB, T11, checklist step 5); WHITEPAPER §2, §9. CI installs the `pq` extra
+and fails, instead of skipping, if it is missing; a second job runs the suite without it,
+and a third runs the stored hybrid vectors through each published release.
+
 ## v0.4.0 — Audit 2026-11: future-timestamp guard, library pass gate, errored exit status, canonicalization errors
 
 Four confirmed audit findings, each a promise the docs made that the code did not keep.

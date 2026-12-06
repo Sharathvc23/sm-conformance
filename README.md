@@ -33,7 +33,11 @@ bring those.
 - **Adversarially tested.** Tampered payloads, tampered signatures, wrong signer,
   non-`did:key` signer, missing fields, pass-gate evasion, forward-dated
   timestamps and out-of-range integers are all covered by golden vectors and unit
-  tests (142 tests).
+  tests (376 tests).
+- **Optional post-quantum signature.** A badge can carry an ML-DSA (FIPS 204)
+  signature next to its Ed25519 one, and a verifier can require it. Nothing is
+  replaced, and every existing verifier keeps accepting the badge — see
+  [Post-quantum signatures](#post-quantum-signatures-optional).
 
 ## What this package does NOT do
 
@@ -57,13 +61,18 @@ bring those.
 - `build_badge(runtime, …)` — turnkey generator: assemble + sign a badge from a
   test run's counts, the skipped-vector IDs, and run provenance. `exit_status` is
   derived from `failed`, `errored` **and** `xfailed`, matching the verifier's gate.
+- `pq_signer=` on `build_badge` / `sign_envelope` and `pq_policy=` on every verify
+  function — an optional ML-DSA signature next to the Ed25519 one (SPEC §16), with
+  the two signatures reported separately. Needs the `pq` extra.
 - `compute_suite_digest(path)` — pin a badge to a vector corpus (cross-platform stable).
 - `derive_did_key` / `parse_did_key` — W3C `did:key` (base58btc, multicodec `0xed01`).
 - `run_extensions(surface, target, build=…)` — namespaced run provenance incl. build.
 - `sm-verify-badge` CLI with admission gates: `--expected-suite-digest`,
   `--expected-total-vectors`, `--max-skipped` / `--forbid-skip` / `--require-skip-ids`,
   `--expected-build`, `--max-age-days`, `--max-future-skew-s`,
-  `--require-countersigned` (see SPEC §9.1). Also `python -m sm_conformance`.
+  `--require-countersigned` (see SPEC §9.1), and `--pq-policy` /
+  `--pq-trusted-key-file` / `--pq-trust-inline-pub` (SPEC §16). Also
+  `python -m sm_conformance`.
 - JSON Schemas for the envelope + counter-signed envelope (`sm_conformance/schema/`),
   enforced on the verify path.
 
@@ -79,6 +88,7 @@ serves it over HTTP **should** do so at the canonical URL **`/.well-known/confor
 
 ```bash
 pip install sm-conformance
+# with the optional post-quantum signatures: pip install 'sm-conformance[pq]'
 # working draft: pip install git+https://github.com/Sharathvc23/sm-conformance.git
 ```
 
@@ -111,6 +121,92 @@ verify_envelope(badge)
 sm-verify-badge badge.json --expected-suite-digest sha256:<hex>
 ```
 
+## Post-quantum signatures (optional)
+
+Badges are long-lived: other repositories store them and verify them years later, and
+an Ed25519 signature would not survive a large quantum computer. A badge can carry a
+second signature, ML-DSA (FIPS 204), next to the Ed25519 one. Nothing is replaced:
+`schema_version` stays `1`, `signed_by` stays an Ed25519 `did:key`, and a badge with the
+extra signature is still a valid badge for every existing verifier — the three
+published releases before this one (0.3.1, 0.3.2, 0.4.0) accept all the stored hybrid
+vectors. The full rules are in [`SPEC.md`](./SPEC.md) §16.
+
+It needs the optional `pq` extra, which installs `sm-signing` from PyPI. Without it
+this package imports and behaves exactly as before.
+
+```bash
+pip install 'sm-conformance[pq]'
+```
+
+```python
+from sm_signing import SigAlg, generate_secret, load_signer
+
+# An ML-DSA-65 key. The secret is a 32-byte seed; store it like any signing key.
+pq = load_signer(SigAlg.ML_DSA_65, generate_secret(SigAlg.ML_DSA_65))
+
+badge = build_badge("my-runtime", signing_key32=seed, pq_signer=pq, ...)
+badge["payload"]["extensions"]
+# {"stellarminds.ai.hybrid_signer": "did:key:z6Mk…",          # == badge["signed_by"]
+#  "stellarminds.ai.hybrid_signatures":
+#    {"v": 1, "signatures": [{"alg": "ml-dsa-65", "kid": "sha256:…", "sig": "…", "pub": "z…"}]}}
+
+verdict = verify_badge(badge)                # pq_policy="auto" is the default
+verdict.classical_ok, verdict.pq_status      # True, "verified"
+verdict.pq_key_source                        # "inline": only the badge vouches for the key
+
+verify_badge(badge, pq_policy="classical")   # ignore it: what an older verifier does
+
+# Require it. The verifier must already trust the runtime's ML-DSA key: here, a
+# resolver over keys it holds. The key a badge carries in "pub" is not enough.
+kid = badge["payload"]["extensions"]["stellarminds.ai.hybrid_signatures"]["signatures"][0]["kid"]
+trusted = {kid: pq.public_key_bytes()}
+verdict = verify_badge(badge, pq_policy="pq-required",
+                       pq_key_resolver=lambda alg, kid: trusted.get(kid))
+verdict.pq_key_source                        # "resolver"
+
+verify_badge(badge, pq_policy="pq-required")  # raises PQVerificationError: key-untrusted
+```
+
+| `pq_policy` | What it requires |
+|---|---|
+| `"classical"` | The Ed25519 signature. The post-quantum signature is ignored. |
+| `"auto"` (default) | The Ed25519 signature. If a post-quantum signature is present and can be checked, it must verify: a wrong signature, a `kid` that does not match its key, a malformed container, an unknown `alg` or a container made for another signer rejects the badge. If it cannot be checked (the `pq` extra is not installed, or the key is not available), the badge is accepted and `pq_status` is `"not-checked"`. The badge's own `pub` is accepted as the key, and reported as `pq_key_source == "inline"`. |
+| `"pq-required"` | Both, and the post-quantum signature must verify under **a key the verifier trusts**: one returned by `pq_key_resolver`, or the one pinned for the signer in `pq_binding_store`. A badge without one is rejected, including when the `pq` extra is missing. With neither a resolver nor a pin, every badge is rejected. |
+
+`BadgeVerdict` always reports the two signatures separately: `classical_ok`,
+`pq_present`, `pq_status` (`"verified"`, `"failed"` or `"not-checked"`), `pq_reason`,
+`pq_key_source` (`"resolver"`, `"pinned"`, `"inline"` or `None`), `pq_pin_required`,
+and `pq_verified` (`True` / `False` / `None`). A verdict with
+`pq_status == "not-checked"` rests on the Ed25519 signature only, and `"pq_signature"`
+is in `gates` only when a post-quantum signature actually verified. A post-quantum
+rejection raises `PQVerificationError`, a `VerificationError` with
+`stage == "pq_signature"` and the same fields.
+
+Things to know:
+
+- **`pq-required` needs a key from you, not from the badge.** Anyone who can forge the
+  Ed25519 signature can also replace the post-quantum signature with one made by a key
+  of their own and put that key in `pub`. So a signature that verifies only under the
+  badge's own `pub` does not satisfy `pq-required` (`pq_reason == "key-untrusted"`).
+  Give the verifier the runtime's key (`pq_key_resolver`, or `--pq-trusted-key-file` on
+  the CLI) or pin it (`pq_binding_store`). `pq_trust_inline_pub=True` turns the rule
+  off; it then proves only that *some* ML-DSA key signed the badge.
+- **The resolver wins.** `pq_key_resolver(alg, kid)` returns the raw public key bytes of
+  a key you trust, or `None`. It is asked for every signature, with or without `pub`,
+  and a `pub` that differs from its answer rejects the badge (`key-conflict`).
+- **Pinning is explicit.** `pq_binding_store` (any object with `get` and `pin`, such as
+  `sm_signing.InMemoryBindingStore`) holds one pinned ML-DSA key per `signed_by`.
+  Verifying only reads it; `pq_pin_new=True` pins the key of a badge whose every
+  post-quantum signature verified, for a signer that has no pin yet. Once a signer is
+  pinned, `auto` is as strict as `pq-required` for it: a badge with the signature
+  removed is rejected. Pin while Ed25519 still holds — once it is breakable, a binding
+  is only as good as the record of it made before that point.
+- **The signer is named inside the signed payload.** `signed_by` sits outside it, so a
+  hybrid badge repeats it as `extensions["stellarminds.ai.hybrid_signer"]`; a payload
+  copied into an envelope signed by another key is rejected (`signer-mismatch`).
+- **The lab counter-signature is Ed25519 only.** For a counter-signed badge the policy
+  governs the inner badge (SPEC §16.8).
+
 ## Reference fixtures
 
 `tests/fixtures/` holds the golden badge vectors — one positive
@@ -120,12 +216,19 @@ self-declaring its expected verification outcome. They are deterministic
 (regenerate with `python -m sm_conformance._badge_vector_gen`). The keys are
 fixed test seeds, not production signers.
 
+`tests/fixtures/pq/` holds twelve hybrid vectors (SPEC §16.10): every one is a valid
+badge to a verifier that ignores the post-quantum signature, and each states what a
+verifier that checks it concludes under `auto` and `pq-required`. They are stored, not
+regenerated — ML-DSA signing is randomized.
+`python tests/compat/released_verifier.py`, run by an interpreter that has an older
+release installed, checks that release against them.
+
 ## Specification
 
 - [`SPEC.md`](./SPEC.md) — normative envelope, canonical encoding, signing,
   suite-digest, verification algorithm, and trust ladder. Working draft.
 - [`THREATMODEL.md`](./THREATMODEL.md) — what a badge does and does not prove,
-  threats T1–T10, the trust-rung roadmap, and a relying-party checklist.
+  threats T1–T11, the trust-rung roadmap, and a relying-party checklist.
 - [`WHITEPAPER.md`](./WHITEPAPER.md) — why mechanical conformance matters for an
   internet of independently-built agents.
 
@@ -143,6 +246,6 @@ fixed test seeds, not production signers.
 
 ---
 
-*First published: 2026-05-31 | Last modified: 2026-11-11*
+*First published: 2026-05-31 | Last modified: 2026-12-06*
 
 *Personal research contributions aligned with [Project NANDA](https://projectnanda.org) standards. [Stellarminds.ai](https://stellarminds.ai)*

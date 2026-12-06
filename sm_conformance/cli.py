@@ -7,6 +7,7 @@ Usage::
 
     sm-verify-badge <path-to-badge.json>
     sm-verify-badge <path> --expected-suite-digest sha256:<hex>
+    sm-verify-badge <path> --pq-policy pq-required --pq-trusted-key-file key.pub
     python -m sm_conformance <path>        # same thing without the console script
 
 (Until 0.4.0 this module was ``sm_conformance.verify_badge``; it moved so the
@@ -15,7 +16,7 @@ module name no longer shadows the :func:`sm_conformance.verify_badge` function.)
 Exit status:
     0 — badge verifies, and (if asserted) suite_digest matches
     1 — verification failed
-    2 — file not found / not JSON
+    2 — file not found / not JSON (the badge, or a --pq-trusted-key-file)
 """
 
 from __future__ import annotations
@@ -27,7 +28,44 @@ from pathlib import Path
 
 from sm_conformance.badge import VerificationError
 from sm_conformance.countersign import CountersignError
+from sm_conformance.pq import PQ_POLICIES, PQKeyResolver
 from sm_conformance.verify import DEFAULT_MAX_FUTURE_SKEW_S, verify_badge
+
+
+class _TrustedKeyError(Exception):
+    """A ``--pq-trusted-key-file`` could not be used."""
+
+
+def _trusted_key_resolver(paths: list[str]) -> PQKeyResolver:
+    """A key resolver over the ML-DSA public keys in ``paths``.
+
+    Each file holds one public key in the form a container's ``pub`` member has:
+    multibase (base58btc, leading ``z``) of ``multicodec || raw public key``.
+    These are the keys this invocation trusts; a badge's own ``pub`` is not one.
+    """
+    try:
+        from sm_signing import key_id, multikey_decode
+    except ImportError as exc:
+        raise _TrustedKeyError(
+            "--pq-trusted-key-file needs the 'pq' extra: pip install 'sm-conformance[pq]'"
+        ) from exc
+    keys: dict[tuple[str, str], bytes] = {}
+    for path in paths:
+        try:
+            text = Path(path).read_text(encoding="ascii").strip()
+            alg, raw = multikey_decode(text)
+        except FileNotFoundError as exc:
+            raise _TrustedKeyError(f"file not found: {path}") from exc
+        except (OSError, ValueError) as exc:
+            raise _TrustedKeyError(f"{path} is not a multibase ML-DSA public key: {exc}") from exc
+        if not alg.is_post_quantum:
+            raise _TrustedKeyError(f"{path} holds an {alg} key, not an ML-DSA public key")
+        keys[(str(alg), str(key_id(raw)))] = raw
+
+    def resolve(alg: str, kid: str) -> bytes | None:
+        return keys.get((str(alg), kid))
+
+    return resolve
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -144,6 +182,38 @@ def main(argv: list[str] | None = None) -> int:
         metavar="DID",
         help="Require the counter-signer's did:key to be one of these (repeatable).",
     )
+    parser.add_argument(
+        "--pq-policy",
+        choices=PQ_POLICIES,
+        default="auto",
+        help=(
+            "What to require of the badge's optional post-quantum (ML-DSA) signatures "
+            "(SPEC.md §16). auto (default): if they are present and can be checked they "
+            "must verify; if they cannot be checked the badge is accepted on its Ed25519 "
+            "signature and reported as NOT verified. pq-required: one must verify under a "
+            "key given with --pq-trusted-key-file; anything else fails. classical: ignore them."
+        ),
+    )
+    parser.add_argument(
+        "--pq-trusted-key-file",
+        action="append",
+        default=None,
+        metavar="PATH",
+        help=(
+            "A file holding one ML-DSA public key this verifier trusts, in the multibase "
+            "form of a container's 'pub' member (repeatable). Needs the 'pq' extra."
+        ),
+    )
+    parser.add_argument(
+        "--pq-trust-inline-pub",
+        action="store_true",
+        default=False,
+        help=(
+            "Let a key that only the badge's own 'pub' vouches for satisfy "
+            "--pq-policy pq-required. Trust on first use: it shows that some ML-DSA key "
+            "signed the badge, not that the key belongs to the signer."
+        ),
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -154,6 +224,14 @@ def main(argv: list[str] | None = None) -> int:
     except json.JSONDecodeError as exc:
         print(f"FAIL: invalid JSON: {exc}", file=sys.stderr)
         return 2
+
+    pq_key_resolver: PQKeyResolver | None = None
+    if args.pq_trusted_key_file:
+        try:
+            pq_key_resolver = _trusted_key_resolver(args.pq_trusted_key_file)
+        except _TrustedKeyError as exc:
+            print(f"FAIL: {exc}", file=sys.stderr)
+            return 2
 
     try:
         verdict = verify_badge(
@@ -172,6 +250,9 @@ def main(argv: list[str] | None = None) -> int:
             require_countersigned=args.require_countersigned,
             require_method=args.require_method,
             trusted_signers=args.trusted_signer,
+            pq_policy=args.pq_policy,
+            pq_key_resolver=pq_key_resolver,
+            pq_trust_inline_pub=args.pq_trust_inline_pub,
         )
     except (VerificationError, CountersignError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
@@ -190,6 +271,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(f"    suite_digest={payload.get('suite_digest')}")
     print(f"    gates={','.join(verdict.gates)}")
+    if verdict.pq_present:
+        # Said in so many words: "not checked" must never read as "ok".
+        state = "VERIFIED" if verdict.pq_verified else "NOT VERIFIED"
+        source = f" key_source={verdict.pq_key_source}" if verdict.pq_key_source else ""
+        print(
+            f"    post-quantum signature: {state} "
+            f"(status={verdict.pq_status} reason={verdict.pq_reason}{source})"
+        )
     return 0
 
 

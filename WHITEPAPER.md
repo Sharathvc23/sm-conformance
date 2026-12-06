@@ -45,6 +45,8 @@ A badge binds five facts about one run of a conformance suite into a single sign
 
 The envelope is plain JSON: a `payload` carrying those facts, plus `signed_by`, `signed_at`, and a `signature` over the canonical encoding of the payload. The wire format is documented in [`SPEC.md`](./SPEC.md) §4–§8.
 
+A badge is kept and re-verified long after it was signed, so it has to outlive the signature scheme it was signed with. The Ed25519 signature can therefore be accompanied by a post-quantum one — ML-DSA (FIPS 204) — carried inside the signed payload at its extension point. Ed25519 is not replaced, the identity stays the Ed25519 `did:key`, and a verifier that has never heard of the second signature still accepts the badge; a verifier that has can require it, and is told separately whether each signature verified, was wrong, or was not checked. See [`SPEC.md`](./SPEC.md) §16.
+
 A badge is intentionally protocol-neutral. It applies anywhere a runtime claims to implement a versioned protocol and a third party needs to check that claim — agent registries, vendor onboarding gates, regulator audit trails, downstream-agent capability negotiation, and any other setting where *"did this runtime really pass, and against what"* is a question worth answering.
 
 ## 3. Why Conformance Is a Separate Primitive
@@ -148,6 +150,8 @@ Items deferred from v0.1, in rough priority order:
 2. **A conformance registry.** A registry at `labs.stellarminds.ai/conformance` whose admission is gated on a lab re-run, counter-signed badge, or trusted CI attestation — never a bare self-signature.
 3. **Multi-language reference verifiers.** The vectors are language-agnostic; reference verifiers in TypeScript, Go, and Rust would let non-Python runtimes verify badges natively.
 
+4. **A post-quantum counter-signature.** A badge can carry an ML-DSA signature next to its Ed25519 one (SPEC.md §16). The lab counter-signature (rung 2) cannot yet: its signed payload has no extension point, so adding one needs a change existing verifiers do not tolerate, and verifiers would have to upgrade before labs issue.
+
 The canonical encoding is RFC 8785 (JCS) over a constrained value space, and schema validation is load-bearing on the verify path (SPEC.md §6, §9) — both shipped in v0.1.
 
 ## 10. Related Packages
@@ -161,6 +165,6 @@ The canonical encoding is RFC 8785 (JCS) over a constrained value space, and sch
 
 ---
 
-*First published: 2026-05-31 | Last modified: 2026-05-31*
+*First published: 2026-05-31 | Last modified: 2026-12-06*
 
 *Personal research contributions aligned with [Project NANDA](https://projectnanda.org) standards. [Stellarminds.ai](https://stellarminds.ai)*

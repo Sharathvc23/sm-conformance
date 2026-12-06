@@ -2,7 +2,7 @@
 
 **Version (wire):** `sm-conformance/0.1`
 **Status:** Working Draft. Reviewable, not yet frozen.
-**Last updated:** 2026-11-11
+**Last updated:** 2026-12-06
 
 > **Source of truth.** When an implementation disagrees with this specification,
 > the implementation is wrong by definition. Behaviour changes require a PR to
@@ -35,11 +35,13 @@ the suite-digest pin, and the verification algorithm.
 | Runtime author shipping a badge | §4–§8 |
 | Verifier implementer | §6, §9, §10 |
 | Registry / relying party | §11 |
+| Anyone adding or requiring a post-quantum signature | §16 |
 
 ## 2. Relationship to other specifications
 Ed25519 signatures per RFC 8032; `did:key` per the W3C did:key method (multibase
 base58btc over multicodec `0xed01 ‖ pubkey32`); canonical JSON aligned with
-RFC 8785 (JCS) for ASCII payloads; SHA-256 per FIPS 180-4. The badge is the
+RFC 8785 (JCS) for ASCII payloads; SHA-256 per FIPS 180-4. An optional second
+signature uses ML-DSA per FIPS 204 (§16). The badge is the
 verifiable-conformance layer for an internet of independently-built agents
 (aligned with [Project NANDA](https://projectnanda.org) standards).
 
@@ -124,7 +126,9 @@ int), `skipped_vectors`, and `extensions` (object).
 `extensions` keys **MUST** be namespace-prefixed (`<domain>.<sub>.<field>`). A
 verifier **MUST** preserve and **MUST NOT** fail on unrecognised extension keys,
 and is **not required** to interpret them. New extension keys **MAY** ship without
-bumping `schema_version`.
+bumping `schema_version`. Two keys, `stellarminds.ai.hybrid_signer` and
+`stellarminds.ai.hybrid_signatures`, are defined by §16 (post-quantum signatures); a
+verifier that does not implement §16 treats them like any other unrecognised key.
 
 `errored` is the count of tests that **errored** — a setup or teardown failure that
 prevented the test body from running — as distinct from a test that ran and
@@ -187,6 +191,11 @@ url-safe (§4 of 4648, not §5). `signed_by` **MUST** be the `did:key` derived f
 signing key's public key. The key that signs the badge is the runtime's own key, so
 possession is the provenance.
 
+A badge **MAY** additionally carry one or more ML-DSA (FIPS 204) signatures inside
+`payload.extensions` (§16). They are made *before* the Ed25519 signature, which is then
+computed exactly as above over a payload that includes them. Nothing in this section
+changes for a badge that has none, and the Ed25519 signature is never optional.
+
 ## 8. Suite digest
 `suite_digest = "sha256:" + hex(SHA-256(corpus))` where the corpus hash folds each
 `*.json` vector file's POSIX-relative path and raw bytes (NUL-delimited). For
@@ -235,6 +244,10 @@ Schema validation (5) runs **after**
 signature verification (4): the verifier authenticates the bytes, then enforces their
 structure. Each negative vector in `tests/fixtures/` fixes the stage at which a
 malformed badge **MUST** fail.
+
+A verifier that implements §16 applies its post-quantum policy as step (5a): after
+(1)–(5) have succeeded and before (6). A verifier that does not implement §16 has no
+such step and is conformant to this section.
 
 Steps (1)–(5) are the *signature primitive* (`verify_envelope`, and for rung 2
 `verify_countersigned`); they prove who signed and that the shape is valid, nothing
@@ -312,6 +325,8 @@ Like the badge's `signed_at`, `countersigned_at` sits outside the signed payload
 
 Both signatures **MUST** verify. A relying party that trusts the `countersigned_by` lab thereby gains the lab's attestation that the inner badge is genuine — the assurance a self-signed badge cannot provide, and the rung registry admission requires for untrusted runtimes.
 
+The inner badge **MAY** carry post-quantum signatures (§16); the counter-signature covers them like the rest of the inner badge. The counter-signature itself is Ed25519 only (§16.8).
+
 
 
 ### 12.2 Admission gates
@@ -324,11 +339,334 @@ self-declaring its `expected_outcome`. They are language-agnostic: a non-Python
 verifier passes the same JSON files. They are deterministic — regenerated
 byte-identically by `python -m sm_conformance._badge_vector_gen`.
 
+`tests/fixtures/pq/` contains the vectors of §16 (see §16.10). They are stored, not
+regenerated: ML-DSA signing is randomized.
+
 ## 14. Versioning
 SemVer. A breaking change to the envelope/payload shape or signing input bumps the
 major and `schema_version`; additive optional fields or extension keys bump minor;
-clarifications bump patch.
+clarifications bump patch. §16 added two extension keys and no field: `schema_version`
+stays `1` and the wire version stays `sm-conformance/0.1`.
 
 ## 15. References
-RFC 8032 (Ed25519), RFC 8785 (JCS), FIPS 180-4 (SHA-256), W3C did:key method,
-[Project NANDA](https://projectnanda.org).
+RFC 8032 (Ed25519), RFC 8785 (JCS), RFC 4648 (base64), FIPS 180-4 (SHA-256),
+FIPS 204 (ML-DSA), W3C did:key method, [Project NANDA](https://projectnanda.org).
+
+## 16. Post-quantum signatures (optional extension)
+
+**Status:** Working Draft. **Applies to:** badges with `schema_version` `1`; neither it
+nor the wire version changes. **Extension members:**
+`extensions["stellarminds.ai.hybrid_signatures"]` and
+`extensions["stellarminds.ai.hybrid_signer"]`.
+
+This section adds requirements only for implementations that choose to support it. It
+changes no requirement of §1–§15.
+
+### 16.1 Purpose and compatibility
+A badge is a long-lived record: other repositories store it and verify it years after
+it was signed. An attacker with a large enough quantum computer could forge Ed25519
+signatures. This extension lets a runtime add a post-quantum signature, ML-DSA
+(FIPS 204), next to the Ed25519 signature, and lets a verifier say what it requires of
+that signature.
+
+- The Ed25519 signature is not removed, replaced or changed. `signed_by` stays an
+  Ed25519 `did:key`.
+- A badge that verifies without this extension keeps verifying.
+- Hashing is out of scope: SHA-256 is used exactly as in §8.
+
+A badge that carries the extension (a **hybrid badge**) is an ordinary badge. The two
+members are keys of `payload.extensions` in the namespaced form §5.2 requires; no member
+is added to the payload or to the envelope, so both schemas accept it unchanged; and
+`signature` is computed exactly as in §7. A verifier that does not implement this
+section sees two more unrecognised extension keys, which by §5.2 it **MUST** preserve
+and **MUST NOT** fail on, and verifies the badge on its Ed25519 signature as before.
+Every published release of the reference verifier before this section existed (0.3.1,
+0.3.2 and 0.4.0) does exactly that (§16.10). Issuers therefore need not wait for verifiers to upgrade.
+
+`payload.extensions` is the only place that has this property. The payload, the
+envelope and the counter-signed envelope (§12) are closed objects: a new member
+anywhere else is rejected by every existing verifier (§4.2).
+
+### 16.2 The extension members
+
+```json
+"extensions": {
+  "stellarminds.ai.hybrid_signer": "did:key:z6Mk...",
+  "stellarminds.ai.hybrid_signatures": {
+    "v": 1,
+    "signatures": [
+      {"alg": "ml-dsa-65", "kid": "sha256:<64 lowercase hex>", "sig": "<base64>", "pub": "<multibase>"}
+    ]
+  }
+}
+```
+
+`stellarminds.ai.hybrid_signer` (string) is the Ed25519 `did:key` that signs the badge.
+In a hybrid badge it **MUST** be present and **MUST** equal the envelope's `signed_by`.
+It exists because `signed_by` is outside the signed payload (§4): without it the
+post-quantum signature would cover the run result but not whose badge it is, and a
+payload copied into an envelope signed by another key would carry the original
+runtime's post-quantum signature with it. Without the container the member has no
+meaning, and a verifier does not interpret it.
+
+`stellarminds.ai.hybrid_signatures` is the **container**:
+
+| Member | Type | Requirement |
+|---|---|---|
+| `v` | integer | **MUST** be `1`. |
+| `signatures` | array | **MUST** be a non-empty array of entries. Two entries **MUST NOT** name the same key. |
+| `alg` | string | **REQUIRED.** One of `ml-dsa-44`, `ml-dsa-65`, `ml-dsa-87` (the parameter sets of FIPS 204). `ml-dsa-65` is the default and **RECOMMENDED**. Any other value, `ed25519` included, is an unknown `alg`. |
+| `kid` | string | **REQUIRED.** `sha256:` followed by the lowercase hex SHA-256 of the raw public key bytes. |
+| `sig` | string | **REQUIRED.** Standard base64 with padding (RFC 4648 §4) of the raw ML-DSA signature. |
+| `pub` | string | **OPTIONAL.** The public key: multibase (base58btc, leading `z`) of `varint(multicodec) ‖ raw public key`, with multicodec `0x1210` for `ml-dsa-44`, `0x1211` for `ml-dsa-65` and `0x1212` for `ml-dsa-87`. When it is absent the verifier needs the key from elsewhere (§16.4). When it is present it is a convenience, not a credential: a key that only `pub` vouches for does not satisfy `pq-required`. |
+
+A verifier **MUST** ignore container and entry members it does not know; they are still
+covered by both signatures. A JSON `null`, or any other value that is not a well-formed
+container, is a malformed container. A container is bounded (§16.9). All values are
+ASCII strings and one integer, so the container is inside the signed value space of §6.
+The other members of `extensions` are unaffected.
+
+An ML-DSA-65 signature is 3,309 bytes and its public key 1,952 bytes. As compact JSON
+a hybrid badge with one ML-DSA-65 entry is about 7.9 kB with `pub` and about 5.2 kB
+without it, where the same badge without the extension is about 0.6 kB.
+
+### 16.3 Signing
+Signing is nested. The post-quantum signature is made first, and the Ed25519 signature
+is made over the result.
+
+1. Build the payload with both extension members present, every container entry holding
+   `alg`, `kid` (and `pub`) but no `sig`.
+2. Let `C` be `canonical_json(payload)` of that payload — the canonical encoding of §6,
+   the same bytes the Ed25519 signature would cover. The post-quantum signing input is
+   the 20 ASCII bytes `sm-signing/hybrid/v1`, then one `0x00` byte, then `C`.
+3. Each entry's key signs that input with ML-DSA (FIPS 204, empty context string). The
+   result fills the entry's `sig`. The order of the entries is part of `C`.
+4. Compute `signature` exactly as in §7. Its input now includes the whole container,
+   `sig` values included.
+
+Removing or altering a post-quantum signature therefore breaks the Ed25519 signature,
+and each post-quantum signature covers the run result, the signer's `did:key` and the
+identifier and (if present) the bytes of every key in the container. An ML-DSA key used
+here **MUST NOT** also sign raw bytes chosen by another party.
+
+### 16.4 Verification
+Steps (1)–(5) of §9 come first and **MUST** succeed under every policy. Nothing in the
+container is examined, and nothing may be recorded about its keys, for a badge that
+fails them. Then, as step (5a), for a badge that carries the container:
+
+1. **Signer.** `extensions["stellarminds.ai.hybrid_signer"]` **MUST** be a string equal
+   to `signed_by`. Otherwise the badge is rejected (`signer-mismatch`) before any key is
+   used.
+2. **Each entry.** Rebuild `C` from the received payload with `sig` removed from every
+   entry, and verify the entry's `sig` over the signing input of §16.3 with the entry's
+   key. The SHA-256 of that key **MUST** equal `kid`.
+
+**Where the key comes from**, for each entry, in this order:
+
+1. **The verifier's key resolver**: a lookup by `(alg, kid)` into keys the verifier
+   trusts. When a verifier has one it **MUST** consult it for every entry, with or
+   without `pub`. A key it returns is the key that is used; if the entry also carries a
+   `pub` that decodes to a different key, the entry fails (`key-conflict`). An in-badge
+   `pub` **MUST NOT** override the resolver.
+2. Otherwise **the entry's own `pub`**; or, if the entry has none and names the key
+   pinned for the signer (§16.7), the key recorded in that pin.
+
+The verifier reports the source of the key (§16.6): `resolver`; `pinned`, when it is the
+key pinned for the signer; or `inline`, when only the badge's own `pub` vouches for it.
+
+A **policy** is chosen by the verifier, never by the badge. An unknown policy name is an
+error, not a default.
+
+- `classical` — the container is ignored, and so are the resolver and the binding
+  store. This is the behaviour of a verifier without this section.
+- `auto` (default) — if a container is present and an entry can be checked (an ML-DSA
+  implementation is available **and** a key is available), it **MUST** verify. A wrong
+  signature, a `kid` that does not match the key, a malformed container, an unknown
+  `alg` or a signer mismatch rejects the badge. If an entry cannot be checked, the badge
+  is accepted on its Ed25519 signature and the result **MUST** say the post-quantum
+  signature was not verified. A key that comes from `pub` alone counts here and is
+  reported as `inline`. For a signer that has a pinned key, `auto` is as strict as
+  `pq-required` (§16.7).
+- `pq-required` — a container **MUST** be present, no entry may fail, and at least one
+  entry **MUST** verify **under a key the verifier trusts**: one its resolver returned,
+  or the one pinned for the signer. Everything else rejects: a missing container, a
+  missing ML-DSA implementation and a missing key all reject. Fail closed.
+
+**The trust rule of `pq-required`.** A signature that verifies only under the badge's
+own `pub` does **not** satisfy `pq-required`: its entry is reported `not-checked` /
+`key-untrusted`, and unless another entry verifies under a trusted key the badge is
+rejected. `pq-required` exists to resist an attacker who can forge the Ed25519
+signature, and that attacker can replace the container and put a key of their own in
+`pub`. A wrong signature under an in-badge key still fails the badge, so `pq-required`
+is never more lenient than `auto`. Without a resolver and without a pin, `pq-required`
+rejects every badge. A verifier **MAY** opt in to counting in-badge keys
+(`pq_trust_inline_pub`); that is trust on first use — it establishes that the holder of
+*some* ML-DSA key signed the badge, not that the key is the signer's — and the result
+still reports the key as `inline`.
+
+An entry that names an algorithm outside the set of §16.2 rejects the badge under `auto`
+and `pq-required`, even next to an entry that verifies.
+
+### 16.5 A verifier that knows the policies but cannot check
+The reference implementation delegates the checks of §16.4 to an optional dependency
+(§16.11). When it is not installed, the container is **not examined at all**:
+
+- `auto` — the badge is accepted on its Ed25519 signature and reported `not-checked` /
+  `backend-unavailable`. It **MUST NOT** be reported as verified.
+- `pq-required` — the badge is rejected.
+- If the signer has a pinned key (§16.7), the badge is rejected under `auto` as well: a
+  missing dependency must not silently undo a pin.
+
+When the dependency is installed but ML-DSA itself is unusable, the checks that need no
+cryptography (container shape and limits, the signer member, `alg`, `kid` against the
+key) are still made and still reject; a signature that is wrong but well formed cannot
+then be told from a right one, so `auto` reports `not-checked` / `backend-unavailable`
+and `pq-required` rejects.
+
+### 16.6 Reporting
+A verifier **MUST** report the two signatures separately, and **MUST NOT** report or
+treat `not-checked` as `verified`:
+
+| Field | Meaning |
+|---|---|
+| `classical_ok` | the Ed25519 signature (and, for §12, the counter-signature) verified |
+| `pq_present` | the payload carries the container |
+| `pq_status` | `verified`, `failed` or `not-checked` |
+| `pq_reason` | why `pq_status` is what it is (below) |
+| `pq_key_source` | `resolver`, `pinned`, `inline`, or none |
+| `pq_pin_required` | the signer had a pinned key, so a verified signature from it was required |
+
+A rejection by this section is reported at stage `pq_signature`, distinct from an
+Ed25519 or schema failure. `pq_signature` is named among the gates that passed (§10)
+only when `pq_status` is `verified`.
+
+| Reason | Status | Meaning |
+|---|---|---|
+| `verified` | verified | a post-quantum signature verified |
+| `policy-classical` | not-checked | policy `classical` ignored the container |
+| `no-container` | not-checked | the payload carries no container |
+| `key-unavailable` | not-checked | no key: none resolved, no `pub`, none recorded in a pin |
+| `key-untrusted` | not-checked | the signature verifies, but only under the badge's own `pub`, and the policy needs a trusted key |
+| `backend-unavailable` | not-checked | the checks could not be made (§16.5) |
+| `signer-mismatch` | failed | the signed payload does not name `signed_by` as its signer |
+| `malformed-container` | failed | not a well-formed container, or outside the limits of §16.9 |
+| `unknown-alg` | failed | an entry names an algorithm outside the set of §16.2 |
+| `kid-mismatch` | failed | `kid` is not the SHA-256 of the key supplied for it |
+| `key-conflict` | failed | the entry's `pub` is not the key the resolver returned for its `kid` |
+| `bad-signature` | failed | the signature does not verify over the signing input |
+| `binding-mismatch` | failed | the verified key is not the one pinned for the signer |
+| `invalid-subject` | failed | a binding store was supplied and `signed_by` is not a usable Ed25519 `did:key` |
+| `resolver-error` | failed | the key resolver raised, or returned something other than key bytes or nothing |
+| `canonicalizer-error` | failed | the canonical bytes could not be produced |
+
+### 16.7 Key binding
+`signed_by` stays the name of the signer. An ML-DSA key is tied to it in two ways.
+
+**By the badge.** The Ed25519 signature covers `kid` (and `pub`), and the post-quantum
+signature covers the signer's `did:key` (§16.2, §16.3).
+
+**By a binding store.** A verifier **MAY** keep, per `signed_by`, one pinned ML-DSA key
+and when it first saw it. The subject of a pin is the `did:key` whose key verified the
+Ed25519 signature — for a counter-signed envelope, the inner badge's `signed_by`. When
+the store holds a pin for the signer, the pin is a commitment under `auto` as well as
+`pq-required`: a signature from the pinned key **MUST** verify. A badge with no
+container, a badge whose container was removed and a badge whose entry cannot be
+checked are all rejected, and a badge whose only verified signatures are from other keys
+is rejected (`binding-mismatch`) whatever vouches for those keys. The pinned key is a
+trusted key (§16.4). A store with no pin for the signer changes nothing; `classical`
+does not consult the store.
+
+**Verification does not pin.** A verifier reads the store; it **MUST NOT** write to it
+unless explicitly asked (`pq_pin_new`). When asked, it pins only for a signer that has
+no pin, only when the badge is accepted by step (5a) and **every** entry verified, and
+then the key of the strongest suite present. Under `pq-required` that is a key the
+resolver vouches for, unless in-badge keys were also opted in to. A pin records whose
+key it is, so it is written when the signatures verify; a later gate of §9 refusing the
+run result does not undo it.
+
+**Limitation.** Once Ed25519 is breakable, a binding is only as good as the record of it
+made **before** that point. An attacker who can forge Ed25519 signatures can produce a
+well-formed hybrid badge for any `signed_by` with an ML-DSA key of their own, and
+nothing in the badge distinguishes it from a genuine one. What distinguishes them is a
+record that predates the break: a key in the verifier's resolver, or a pin in its store.
+Bindings **SHOULD** therefore be pinned or recorded early. The first pin of a signer the
+verifier has no record of is trust on first use, which is why it is an explicit act.
+Timestamps inside the badge are the signer's claim and **MUST NOT** serve as that
+record.
+
+### 16.8 Counter-signed envelopes
+The policy of §16.4 governs the **inner** badge of a counter-signed envelope (§12), after
+both Ed25519 signatures and both schemas have verified. The report describes the inner
+badge.
+
+The counter-signature itself is **Ed25519 only** in this version. The counter-signed
+payload is a closed object with no extension point (§12, §4.2): a container placed there
+would be rejected by every existing verifier. `pq-required` therefore establishes a
+post-quantum signature by the *runtime*, not by the lab: against an attacker who can
+forge Ed25519 signatures, the rung-2 gates of §12.2 (`method`, trusted signer) rest on a
+forgeable signature. Giving the counter-signature a post-quantum signature needs a
+change to the counter-signed envelope that existing verifiers do not tolerate; for that
+change, unlike this one, verifiers would have to upgrade before labs issue.
+
+### 16.9 Limits and security considerations
+**Limits.** Everything in a container is controlled by whoever sends the badge, so a
+verifier **MUST** bound it before decoding anything; a value over its limit makes the
+container malformed without being decoded. At most 8 entries; `pub` at most 4,096
+characters; `sig` at most 8,192; `kid` exactly 71; objects and arrays nested at most 32
+levels (the container being level 1) and at most 1,024 of them in total, which applies
+to members a verifier does not know and must still carry into `C`. A signer **MUST NOT**
+produce a container outside these limits.
+
+**Hostile input.** For anything the sender controls — any shape, type, size or depth of
+container or entry — verification **MUST** end in a rejection at stage `pq_signature`,
+never in an unhandled failure of the verifier. The same holds for a key resolver that
+fails (`resolver-error`): a lookup that failed is not a lookup that found nothing. A
+binding store that is unavailable is not a property of the badge; that failure
+propagates to the caller.
+
+**What `auto` does and does not give.** Under `auto`, an attacker who can forge the
+Ed25519 signature can remove both extension members and re-sign, producing a badge that
+is accepted with `pq_present` false; or replace the container with one for a key of
+their own, producing a badge that is accepted with `pq_status` `verified` and
+`pq_key_source` `inline`. `auto` is the migration policy: for a signer without a pin it
+never rejects a badge that is valid without this section, and it rejects every badge
+whose post-quantum signature is present, checkable and wrong. Only `pq-required`, or a
+pin, resists a forged Ed25519 signature, and only because it accepts nothing but a key
+the verifier already trusts.
+
+**Downgrade by the verifier.** A relying party that needs the post-quantum signature
+**MUST** select `pq-required` (or pin the signer) and **MUST** read `pq_status`: an
+accepted badge under `auto` is not evidence that anything post-quantum was checked.
+
+**What the extension does not change.** A hybrid badge is still a claim by a key holder
+(§3). A post-quantum signature makes that claim harder to forge later; it does not make
+the claim true. The gates of §9 and the trust ladder of §11 apply unchanged.
+
+### 16.10 Test vectors
+`tests/fixtures/pq/` holds twelve hybrid vectors. Every one has a valid Ed25519
+signature and a passing-run payload, so a verifier that does not implement this section
+accepts all of them (`expected_outcome`). `expected_pq` states, per policy, the verdict
+and report of a §16 verifier that has no key of its own; `pq_variants` restate it for a
+verifier whose resolver holds `pq_public_keys`, whose store holds `pq_pinned_keys`, or
+that set `pq_trust_inline_pub`. `pq_signing_input_sha256` is the SHA-256 of the signing
+input of §16.3. They cover: a hybrid badge with and without `pub`; a tampered ML-DSA
+signature; a `kid` that does not match; an unknown `alg`; a malformed container; a
+removed container; a payload re-enveloped under another signer; an attacker's key in
+`pub`; a `pub` that conflicts with the trusted key; a counter-signed hybrid badge; and a
+badge with two suites. The vectors are stored, not regenerated: ML-DSA signing is
+randomized. `tests/compat/released_verifier.py` runs them through a released verifier.
+
+### 16.11 Reference implementation
+`pip install 'sm-conformance[pq]'` installs the optional dependency, `sm-signing`, which
+implements the container, the signing input and the policies; this package imports it
+only when a container has to be made or checked.
+
+- Issue: `build_badge(..., pq_signer=, include_pq_pub=True)` and
+  `sign_envelope(..., pq_signer=, include_pq_pub=True)`. Without `pq_signer` the output
+  is byte-identical to earlier releases.
+- Verify: `verify_badge`, `verify_envelope`, `verify_signatures`, `verify_countersigned`
+  and `verify_countersigned_signatures` take `pq_policy` (`"auto"`), `pq_key_resolver`,
+  `pq_binding_store`, `pq_trust_inline_pub` (`False`) and `pq_pin_new` (`False`).
+  `BadgeVerdict` and `SignatureReport` carry the fields of §16.6; a rejection raises
+  `PQVerificationError`, a `VerificationError` whose `stage` is `pq_signature`.
+- CLI: `--pq-policy`, `--pq-trusted-key-file`, `--pq-trust-inline-pub`.

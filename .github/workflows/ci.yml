@@ -16,7 +16,44 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[dev]"
+      # `pq` is the optional post-quantum signatures extra (SPEC.md §16). It is
+      # installed here so the hybrid-badge tests run in CI instead of being skipped.
+      - run: pip install -e ".[dev,pq]"
       - run: ruff check sm_conformance tests
       - run: mypy sm_conformance
       - run: coverage run -m pytest && coverage report
+        env:
+          # The post-quantum tests skip when the `pq` extra is missing. In CI that
+          # must be a failure, never a skip.
+          SM_CONFORMANCE_REQUIRE_PQ: "1"
+
+  # The extra really is optional: the package installs, type-checks and passes its
+  # suite without it (the hybrid tests that need ML-DSA are skipped here, and only
+  # here; tests/test_pq_absent.py pins what a verifier without the extra reports).
+  no-pq-extra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: python -c "import importlib.util as u, sys; sys.exit(u.find_spec('sm_signing') is not None)"
+      - run: mypy sm_conformance
+      - run: pytest
+
+  # A badge that carries post-quantum signatures must stay an ordinary badge to
+  # every verifier released before they existed. Checked against the real wheels,
+  # each in an environment that has nothing of this checkout installed.
+  released-verifier:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        release: ["0.3.1", "0.3.2", "0.4.0"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "sm-conformance==${{ matrix.release }}"
+      - run: python tests/compat/released_verifier.py "${{ matrix.release }}"

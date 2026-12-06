@@ -30,7 +30,11 @@ actually conforms."** Read the whole model through that lens.
   value-space guard in front of it (ASCII strings, integers with |n| ≤ 2^53−1, booleans,
   null),
 - the JSON Schema validator (with `additionalProperties: false`),
-- and the RP's out-of-band mapping of `suite_digest → "what this suite means"`.
+- the RP's out-of-band mapping of `suite_digest → "what this suite means"`,
+- and, for an RP that requires the optional post-quantum signature (`SPEC.md` §16): the
+  ML-DSA implementation, the hybrid-profile implementation installed by the `pq` extra,
+  and the RP's own record of which ML-DSA key belongs to which signer (its key resolver
+  or binding store).
 
 Every new language port of the verifier *joins* this TCB. Verification itself needs
 **no network, no PKI, and no transparency log** — a deliberate design choice
@@ -63,6 +67,7 @@ Ordered roughly cheapest-first.
 | **T8** | **Canonicalization divergence.** Two verifiers canonicalize differently → a payload that verifies-and-means differently across implementations. | shared cross-language JCS vectors (authoring them caught a real non-ASCII-key bug in 0.3.0); strict schema | every new language port is new TCB surface |
 | **T9** | **Equivocation / split view.** With no transparency log, a signer can hand *different* badges to *different* parties with no globally detectable inconsistency. | *by design* — offline, no log/PKI on the path | accept it, or layer a transparency log above as **rung-3** (see §6) |
 | **T10** | **Stale suite version (refinement of T3).** A suite is later patched (bugs fixed, vectors added); an old `suite_digest`/`code_digest` from the **weaker** version is still a valid pin, so an RP pinning only a digest can be satisfied by a known-deficient suite. | RP enforces a **minimum suite version** (a `digest → semver` map, or an optional `suite_semver` field — see §7) alongside the digest | requires the RP to maintain version metadata the bare digest does not carry |
+| **T11** | **Forged Ed25519 signature (the scheme itself broken, e.g. by a large quantum computer).** Long-lived badges outlive the scheme they were signed with: whoever can forge Ed25519 signatures can mint a badge under any `signed_by`. | the optional ML-DSA signature (`SPEC.md` §16) **with** `pq_policy="pq-required"` and a key the RP already trusts (`pq_key_resolver` or a pin in `pq_binding_store`); a pin also makes `auto` strict for that signer | **`auto` alone does not defend this**: the attacker strips the post-quantum signature and re-signs (accepted, `pq_present` false), or substitutes a key of their own in `pub` (accepted, `pq_key_source` `inline`). A binding is only as good as the record of it made **before** Ed25519 broke. The rung-2 counter-signature is Ed25519 only (`SPEC.md` §16.8), so against this attacker `--require-method` / `--trusted-signer` rest on a forgeable signature. |
 
 ## 5. Explicit non-goals
 
@@ -113,7 +118,11 @@ working reference for consuming these badges.
    `--require-skip-ids`) and check `total_vectors` completeness (T4).
 5. **Bind identity:** pin the signer `did:key` to a known runtime **or** require a rung-2
    stamp from a lab you trust (T1, T7). **Track key history** and choose a grandfathering
-   policy for badges whose `completed_at` predates a key rotation (T6).
+   policy for badges whose `completed_at` predates a key rotation (T6). If badges must
+   stay trustworthy after Ed25519 does not (T11): record each runtime's ML-DSA key now —
+   in your key resolver, or as a pin (`pq_binding_store`, enrolled with `pq_pin_new`) —
+   verify with `pq_policy="pq-required"`, and read `pq_status` / `pq_key_source` rather
+   than inferring them from acceptance. `not-checked` is not `verified`.
 6. **Establish recency (strongest signal first):**
    - **Preferred:** require a rung-2 `method:"lab-rerun"` — an independently timestamped
      re-run is a stronger freshness guarantee than any self-asserted age check.

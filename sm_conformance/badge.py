@@ -31,6 +31,12 @@ For payloads containing only ASCII strings, ints, bools, null, and
 nested dicts/lists with the same constraint, the encoding is byte-
 identical to RFC 8785 JCS. Non-ASCII or floating-point payloads will
 require proper JCS — flagged as future work for a future SPEC.md version.
+
+A badge MAY also carry post-quantum (ML-DSA) signatures inside
+``payload.extensions`` (SPEC.md §16). They are optional on both sides:
+``sign_envelope(..., pq_signer=...)`` / ``build_badge(..., pq_signer=...)`` add
+them, and the ``pq_policy`` argument of the verify functions decides what a
+verifier requires of them. See ``sm_conformance.pq``.
 """
 
 from __future__ import annotations
@@ -39,8 +45,10 @@ import base64
 import hashlib
 import importlib.resources
 import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import base58
 import jcs
@@ -53,6 +61,12 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 from referencing import Registry
 from referencing.jsonschema import DRAFT202012
+
+from sm_conformance import pq as _pq
+from sm_conformance.pq import PQ_EXTENSION_KEY, PQ_SIGNER_KEY, PQKeyResolver
+
+if TYPE_CHECKING:
+    from sm_signing import BindingStore, Signer
 
 ED25519_MULTICODEC_PREFIX = b"\xed\x01"
 
@@ -299,17 +313,93 @@ def load_signing_key(path: Path) -> bytes:
     )
 
 
+def _with_container(payload: dict[str, Any], container: Any) -> dict[str, Any]:
+    """A shallow copy of ``payload`` whose hybrid container is ``container``."""
+    body = dict(payload)
+    body["extensions"] = {**payload["extensions"], PQ_EXTENSION_KEY: container}
+    return body
+
+
+def _canonical_for(payload: dict[str, Any]) -> Callable[[dict[str, Any]], bytes]:
+    """``container -> bytes``: the §6 canonical bytes of ``payload`` with
+    ``container`` in place of the one it carries. This is the ``C`` of the
+    post-quantum signing input (SPEC.md §16.3)."""
+
+    def canonical_for(container: dict[str, Any]) -> bytes:
+        return canonical_json(_with_container(payload, container))
+
+    return canonical_for
+
+
+def _hybrid_payload(
+    payload: dict[str, Any],
+    did_key: str,
+    pq_signer: Signer | Sequence[Signer],
+    include_pq_pub: bool,
+) -> dict[str, Any]:
+    """A copy of ``payload`` that carries the signed hybrid container.
+
+    Nested signing (SPEC.md §16.3): the ML-DSA signature is made here, over the
+    payload with the signer's ``did:key`` and the container embedded but no entry
+    signed yet; the caller's Ed25519 signature then covers the finished container.
+    ``payload`` itself is not modified.
+    """
+    extensions = payload.get("extensions", {})
+    if not isinstance(extensions, dict):
+        raise ValueError("payload extensions must be an object")
+    for key in (PQ_EXTENSION_KEY, PQ_SIGNER_KEY):
+        if key in extensions:
+            raise ValueError(f"extensions already has {key!r}; pass pq_signer or it, not both")
+    body = dict(payload)
+    body["extensions"] = {**extensions, PQ_SIGNER_KEY: did_key, PQ_EXTENSION_KEY: None}
+    container = _pq.sign_container(pq_signer, _canonical_for(body), include_pub=include_pq_pub)
+    return _with_container(body, container)
+
+
+def pq_signing_input(envelope: dict[str, Any]) -> bytes:
+    """The exact bytes an ML-DSA key signs for a hybrid badge (SPEC.md §16.3):
+    the profile identifier, one zero byte, then the §6 canonical bytes of
+    ``envelope["payload"]`` computed with every container entry's ``sig`` absent.
+
+    Raises ``ValueError`` if the badge carries no well-formed container, and
+    :class:`sm_conformance.PQUnavailableError` without the ``pq`` extra.
+    """
+    payload = envelope.get("payload") if isinstance(envelope, dict) else None
+    present, container = _pq.find_container(payload)
+    if not present or not isinstance(payload, dict):
+        raise ValueError(f"badge has no {PQ_EXTENSION_KEY!r} extension")
+    return _pq.signing_input(container, _canonical_for(payload))
+
+
 def sign_envelope(
     payload: dict[str, Any],
     private_key32: bytes,
     signed_at: str,
+    *,
+    pq_signer: Signer | Sequence[Signer] | None = None,
+    include_pq_pub: bool = True,
 ) -> dict[str, Any]:
-    """Wrap payload in a signed envelope ready for JSON serialization."""
+    """Wrap payload in a signed envelope ready for JSON serialization.
+
+    ``pq_signer`` makes the badge a **hybrid** badge (SPEC.md §16): an ML-DSA
+    signer (or several) from the ``pq`` extra signs the payload as well. The
+    signatures are stored in ``extensions["stellarminds.ai.hybrid_signatures"]``
+    of a *copy* of ``payload``, next to ``extensions["stellarminds.ai.hybrid_signer"]``,
+    which repeats the signing ``did:key`` inside the signed payload. The Ed25519
+    signature is then computed exactly as for any badge, over a payload that
+    includes both, so every verifier of this format still accepts the badge.
+    ``include_pq_pub=False`` leaves the ML-DSA public key out of the container (it
+    is 1,952 bytes for ML-DSA-65); a verifier then needs a key resolver or a pin.
+
+    Without ``pq_signer`` the envelope is byte-for-byte what it always was.
+    """
     if len(private_key32) != 32:
         raise ValueError(f"Ed25519 seed must be 32 bytes, got {len(private_key32)}")
     priv = Ed25519PrivateKey.from_private_bytes(private_key32)
     pub_bytes = priv.public_key().public_bytes_raw()
     did_key = derive_did_key(pub_bytes)
+    if pq_signer is not None:
+        payload = _hybrid_payload(payload, did_key, pq_signer, include_pq_pub)
     canonical = canonical_json(payload)
     signature = priv.sign(canonical)
     return {
@@ -350,6 +440,8 @@ def build_badge(
     skipped_vectors: list[str] | None = None,
     extensions: dict[str, str] | None = None,
     signed_at: str | None = None,
+    pq_signer: Signer | Sequence[Signer] | None = None,
+    include_pq_pub: bool = True,
 ) -> dict[str, Any]:
     """Assemble and sign a conformance badge from a test run's results.
 
@@ -362,6 +454,10 @@ def build_badge(
     verifier would refuse); ``signed_at`` defaults to ``completed_at``. Recording
     *which* vectors were skipped is what lets a relying party tell a fully-run
     badge from one that skipped the adversarial cases (SPEC.md §5.2, §9).
+
+    ``pq_signer`` / ``include_pq_pub`` add post-quantum (ML-DSA) signatures next
+    to the Ed25519 one — see :func:`sign_envelope` and SPEC.md §16. They need the
+    ``pq`` extra; without ``pq_signer`` the badge is what it always was.
     """
     payload: dict[str, Any] = {
         "schema_version": 1,
@@ -383,23 +479,93 @@ def build_badge(
         payload["skipped_vectors"] = sorted(skipped_vectors)
     if extensions:
         payload["extensions"] = dict(extensions)
-    return sign_envelope(payload, signing_key32, signed_at or completed_at)
+    return sign_envelope(
+        payload,
+        signing_key32,
+        signed_at or completed_at,
+        pq_signer=pq_signer,
+        include_pq_pub=include_pq_pub,
+    )
 
 
 class VerificationError(Exception):
     pass
 
 
-def verify_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
-    """Verify a signed envelope's signature and shape. Returns the payload; raises otherwise.
+class PQVerificationError(VerificationError):
+    """The badge's Ed25519 signature and shape are valid, but its post-quantum
+    signatures do not satisfy the verifier's ``pq_policy`` (SPEC.md §16.4).
 
-    **This is the low-level primitive, not a pass gate.** It proves the payload was
-    signed by ``signed_by`` and is schema-valid — nothing about the run result. A
-    badge recording ``failed: 99`` verifies here (THREATMODEL.md T2). To admit a
-    badge as *conformant*, call :func:`sm_conformance.verify.verify_badge`, which
-    applies the SPEC.md §9 gates (pass gate, freshness, corpus pin, skip policy, ...)
-    on top of this check.
+    A :class:`VerificationError`, so code that already rejects on that keeps
+    rejecting. ``stage`` is always ``"pq_signature"``; the other attributes are
+    the report a successful verification would have returned.
     """
+
+    stage = "pq_signature"
+
+    def __init__(
+        self,
+        detail: str,
+        *,
+        pq_present: bool,
+        pq_status: str,
+        pq_reason: str,
+        pq_key_source: str | None = None,
+        pq_pin_required: bool = False,
+    ) -> None:
+        super().__init__(f"pq_signature: {detail}")
+        #: The Ed25519 signature verified; this error is about what came after it.
+        self.classical_ok = True
+        self.pq_present = pq_present
+        self.pq_status = pq_status
+        self.pq_reason = pq_reason
+        self.pq_detail = detail
+        self.pq_key_source = pq_key_source
+        self.pq_pin_required = pq_pin_required
+
+
+@dataclass(frozen=True)
+class SignatureReport:
+    """What verifying a badge's signatures established, each signature on its own.
+
+    Returned only for an accepted badge, so ``classical_ok`` is always true; the
+    post-quantum fields never change that on their own. ``pq_status ==
+    "not-checked"`` means the badge rests on its Ed25519 signature only.
+    """
+
+    #: The signed run result (``envelope["payload"]``).
+    payload: dict[str, Any]
+    #: The Ed25519 ``did:key`` whose key verified the signature.
+    signed_by: str
+    #: The Ed25519 signature verified.
+    classical_ok: bool = True
+    #: The payload carries the post-quantum container.
+    pq_present: bool = False
+    #: ``"verified"`` / ``"failed"`` / ``"not-checked"``. Not-checked is not verified.
+    pq_status: str = _pq.PQ_NOT_CHECKED
+    #: Why ``pq_status`` is what it is (SPEC.md §16.6).
+    pq_reason: str = _pq.PQ_NOT_EVALUATED
+    #: One sentence about the post-quantum outcome, for a human.
+    pq_detail: str = ""
+    #: ``"resolver"`` / ``"pinned"`` / ``"inline"``: where the ML-DSA key behind
+    #: ``pq_status`` came from. ``"inline"`` means nobody but the badge vouched for it.
+    pq_key_source: str | None = None
+    #: The binding store held a pin for ``signed_by``, so a verified signature
+    #: from the pinned key was required, under ``auto`` as well as ``pq-required``.
+    pq_pin_required: bool = False
+
+    @property
+    def pq_verified(self) -> bool | None:
+        """``True`` verified, ``False`` failed, ``None`` not checked."""
+        if self.pq_status == _pq.PQ_VERIFIED:
+            return True
+        if self.pq_status == _pq.PQ_FAILED:
+            return False
+        return None
+
+
+def _verify_classical(envelope: dict[str, Any]) -> dict[str, Any]:
+    """SPEC.md §9 steps (1)–(5): Ed25519 signature, then schema. Returns the payload."""
     for field in ("payload", "signed_by", "signed_at", "signature"):
         if field not in envelope:
             raise VerificationError(f"envelope missing required field: {field}")
@@ -418,6 +584,10 @@ def verify_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
         canonical = canonical_json(payload)
     except CanonicalizationError as exc:
         raise VerificationError(f"payload is not canonicalizable: {exc}") from exc
+    except RecursionError as exc:
+        # A payload nested beyond what the interpreter can walk is hostile input;
+        # it is a rejection, not a crash of the verifier.
+        raise VerificationError("payload is not canonicalizable: nested too deeply") from exc
     pub = Ed25519PublicKey.from_public_bytes(pubkey)
     try:
         pub.verify(sig, canonical)
@@ -431,3 +601,175 @@ def verify_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
     except ValidationError as exc:
         raise VerificationError(f"envelope failed schema validation: {exc.message}") from exc
     return payload
+
+
+def _is_canonical_did_key(did_key: object) -> bool:
+    """Whether ``did_key`` is an Ed25519 ``did:key`` in its one canonical spelling."""
+    if not isinstance(did_key, str):
+        return False
+    try:
+        return derive_did_key(parse_did_key(did_key)) == did_key
+    except ValueError:
+        return False
+
+
+def _check_pq(
+    envelope: dict[str, Any],
+    payload: dict[str, Any],
+    *,
+    pq_policy: str,
+    pq_key_resolver: PQKeyResolver | None,
+    pq_binding_store: BindingStore | None,
+    pq_trust_inline_pub: bool,
+    pq_pin_new: bool,
+) -> SignatureReport:
+    """SPEC.md §16.4, for a badge that has passed :func:`_verify_classical`.
+
+    Returns the report of an accepted badge; raises :class:`PQVerificationError`
+    when ``pq_policy`` rejects it.
+    """
+    signed_by: str = envelope["signed_by"]
+    present, container = _pq.find_container(payload)
+    checked = _pq.check(
+        present,
+        container,
+        _canonical_for(payload),
+        policy=pq_policy,
+        resolver=pq_key_resolver,
+        binding_store=pq_binding_store,
+        # The Ed25519 signature just verified under the key this did:key names.
+        subject=signed_by,
+        subject_is_canonical=_is_canonical_did_key(signed_by),
+        signer=_pq.find_signer(payload),
+        trust_inline_pub=pq_trust_inline_pub,
+        pin_new=pq_pin_new,
+    )
+    if not checked.accepted:
+        raise PQVerificationError(
+            checked.detail,
+            pq_present=checked.present,
+            pq_status=checked.status,
+            pq_reason=checked.reason,
+            pq_key_source=checked.key_source,
+            pq_pin_required=checked.pin_required,
+        )
+    return SignatureReport(
+        payload=payload,
+        signed_by=signed_by,
+        classical_ok=True,
+        pq_present=checked.present,
+        pq_status=checked.status,
+        pq_reason=checked.reason,
+        pq_detail=checked.detail,
+        pq_key_source=checked.key_source,
+        pq_pin_required=checked.pin_required,
+    )
+
+
+def verify_signatures(
+    envelope: dict[str, Any],
+    *,
+    pq_policy: str = "auto",
+    pq_key_resolver: PQKeyResolver | None = None,
+    pq_binding_store: BindingStore | None = None,
+    pq_trust_inline_pub: bool = False,
+    pq_pin_new: bool = False,
+) -> SignatureReport:
+    """Verify a badge's signatures and shape, and report each signature separately.
+
+    The Ed25519 signature and the schema are checked first, exactly as
+    :func:`verify_envelope` always did (SPEC.md §9 steps 1–5), and must hold
+    under every policy. What the optional post-quantum container adds is decided
+    by ``pq_policy`` (SPEC.md §16.4):
+
+    * ``"classical"``: the container is ignored, and so are the resolver and the
+      binding store.
+    * ``"auto"`` (default): a container that can be checked (the ``pq`` extra is
+      installed and a key is available) must verify. A wrong signature, a ``kid``
+      that does not match the key, a malformed container, an unknown ``alg`` or a
+      container made for another signer rejects the badge. A container that
+      cannot be checked leaves the badge accepted on its Ed25519 signature, with
+      ``pq_status == "not-checked"``. A key that comes from the badge's own
+      ``pub`` counts here and is reported as ``pq_key_source == "inline"``.
+    * ``"pq-required"``: a container must be present, no entry may fail, and at
+      least one entry must verify **under a key the verifier trusts**: one that
+      ``pq_key_resolver`` returned, or the one pinned for ``signed_by`` in
+      ``pq_binding_store``. A signature that verifies only under the badge's own
+      ``pub`` does not count (``not-checked`` / ``key-untrusted``): whoever can
+      forge the Ed25519 signature can put any key in ``pub``. A missing
+      container, a missing key and a missing ``pq`` extra all reject. With
+      neither a resolver nor a pin, every badge is rejected.
+
+    **Keys.** ``pq_key_resolver(alg, kid)`` is asked for every entry, with or
+    without ``pub``, and a key it returns is the one that is used; an entry whose
+    ``pub`` is a different key fails (``key-conflict``). Otherwise the key is the
+    entry's ``pub``, or the key recorded in the signer's pin.
+
+    **Binding store.** ``pq_binding_store`` is read, never written, unless
+    ``pq_pin_new`` is set. It is looked up under the badge's ``signed_by``. If
+    that signer has a pin, the pin is a commitment under ``"auto"`` as well as
+    ``"pq-required"``: a signature from the pinned key must verify, so a badge
+    with no container, or one that cannot be checked, is rejected, and a verified
+    signature from any other key is rejected with ``binding-mismatch``. A store
+    without a pin for the signer changes nothing.
+
+    ``pq_trust_inline_pub=True`` lets a key from ``pub`` alone satisfy
+    ``"pq-required"``. That is trust on first use: it shows that *some* ML-DSA key
+    signed the badge, not that the key is the signer's. ``pq_pin_new=True`` pins
+    the signer's key when it has no pin yet, the badge is accepted and every
+    entry verified; it needs ``pq_binding_store``.
+
+    Returns a :class:`SignatureReport`. Raises :class:`VerificationError` for an
+    Ed25519 or schema failure and :class:`PQVerificationError` (a subclass, stage
+    ``pq_signature``) when the policy rejects the badge. An unknown ``pq_policy``,
+    a non-``bool`` switch and ``pq_pin_new`` without a store raise ``ValueError``
+    / ``TypeError``; an exception raised by the binding store itself propagates.
+    """
+    _pq.check_args(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)
+    # The post-quantum check is not run on a badge whose Ed25519 signature or
+    # shape failed: it is rejected either way, and nothing may be pinned from it.
+    payload = _verify_classical(envelope)
+    return _check_pq(
+        envelope,
+        payload,
+        pq_policy=pq_policy,
+        pq_key_resolver=pq_key_resolver,
+        pq_binding_store=pq_binding_store,
+        pq_trust_inline_pub=pq_trust_inline_pub,
+        pq_pin_new=pq_pin_new,
+    )
+
+
+def verify_envelope(
+    envelope: dict[str, Any],
+    *,
+    pq_policy: str = "auto",
+    pq_key_resolver: PQKeyResolver | None = None,
+    pq_binding_store: BindingStore | None = None,
+    pq_trust_inline_pub: bool = False,
+    pq_pin_new: bool = False,
+) -> dict[str, Any]:
+    """Verify a signed envelope's signature and shape. Returns the payload; raises otherwise.
+
+    **This is the low-level primitive, not a pass gate.** It proves the payload was
+    signed by ``signed_by`` and is schema-valid — nothing about the run result. A
+    badge recording ``failed: 99`` verifies here (THREATMODEL.md T2). To admit a
+    badge as *conformant*, call :func:`sm_conformance.verify.verify_badge`, which
+    applies the SPEC.md §9 gates (pass gate, freshness, corpus pin, skip policy, ...)
+    on top of this check.
+
+    A badge that carries post-quantum signatures (SPEC.md §16) is also checked
+    under ``pq_policy``; the ``pq_*`` arguments are those of
+    :func:`verify_signatures`, which this function calls. It returns only the
+    payload, so it cannot tell a verified post-quantum signature from one that
+    was not checked: use :func:`verify_signatures` or
+    :func:`sm_conformance.verify.verify_badge` to read that.
+    """
+    return verify_signatures(
+        envelope,
+        pq_policy=pq_policy,
+        pq_key_resolver=pq_key_resolver,
+        pq_binding_store=pq_binding_store,
+        pq_trust_inline_pub=pq_trust_inline_pub,
+        pq_pin_new=pq_pin_new,
+    ).payload

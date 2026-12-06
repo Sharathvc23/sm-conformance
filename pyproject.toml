@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sm-conformance"
-version = "0.4.0"
+version = "0.5.0"
 description = "Mechanical, cryptographically-attestable protocol conformance — signed badges any party re-verifies offline"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 authors = [{ name = "stellarminds.ai" }]
-keywords = ["conformance", "attestation", "ed25519", "did-key", "agents"]
+keywords = ["conformance", "attestation", "ed25519", "did-key", "agents", "post-quantum", "ml-dsa"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "License :: OSI Approved :: MIT License",
@@ -26,6 +26,16 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Post-quantum signatures on badges (SPEC.md §16): an ML-DSA (FIPS 204) signature
+# next to the Ed25519 one. Optional on purpose: `sm_conformance` imports it
+# lazily, so building and verifying badges works without it. A verifier without
+# this extra reports a badge's post-quantum signature as "not checked", and
+# rejects it under the `pq-required` policy. 0.3.1 is the floor: it is the first
+# release in which `pq-required` counts only a key the verifier trusts,
+# verification never pins a key by itself, and input is bounded.
+pq = [
+    "sm-signing[pq]>=0.3.1",
+]
 dev = [
     "pytest>=7.0",
     "ruff==0.15.13",
@@ -54,6 +64,12 @@ strict = true
 module = ["jcs", "jsonschema", "jsonschema.exceptions"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+# `sm-signing` is the optional `pq` extra, imported lazily. It is typed; this only
+# keeps `mypy` usable in an environment that does not have the extra installed.
+module = "sm_signing.*"
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
@@ -63,7 +79,13 @@ source = ["sm_conformance"]
 # determinism test exercises its inputs, but its file-writing main path is not
 # part of the verified runtime surface.
 # __main__.py is the `python -m sm_conformance` shim over cli.main, which is covered.
-omit = ["sm_conformance/_badge_vector_gen.py", "sm_conformance/__main__.py"]
+# _pq_badge_vector_gen.py is the same kind of dev tool for the hybrid vectors; the
+# stored vectors it wrote are what the tests check.
+omit = [
+    "sm_conformance/_badge_vector_gen.py",
+    "sm_conformance/_pq_badge_vector_gen.py",
+    "sm_conformance/__main__.py",
+]
 
 [tool.coverage.report]
 show_missing = true
