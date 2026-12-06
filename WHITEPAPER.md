@@ -53,7 +53,7 @@ A badge is intentionally protocol-neutral. It applies anywhere a runtime claims 
 
 The natural reaction to "every protocol ships a conformance suite" is to assume each protocol also bakes its own badge format and verifier. The argument against that conflation:
 
-- **The mechanism is identical across protocols.** Signing a run result, canonicalizing it deterministically, pinning it to a corpus digest, and verifying the signature against a `did:key` — none of this is protocol-specific. ARP, AAE, and `sm-locp` would each re-implement byte-for-byte the same envelope. Duplicating a shared mechanism inside each consumer forks a standard that should be one thing.
+- **The mechanism is identical across protocols.** Signing a run result, canonicalizing it deterministically, pinning it to a corpus digest, and verifying the signature against a `did:key` — none of this is protocol-specific. ARP, AAE and every other Protocol would each re-implement byte-for-byte the same envelope. Duplicating a shared mechanism inside each consumer forks a standard that should be one thing.
 - **One mechanism, many protocols.** A single badge format lets a registry verify badges from any protocol with one verifier, and lets a runtime that implements several protocols ship one kind of artefact. The protocols supply vectors and criteria; they should not each ship a verifier.
 - **Verification ages independently.** The badge envelope is anchored to a small, slow-moving set of primitives — Ed25519, canonical JSON, SHA-256, `did:key`. Individual protocols version on their own, faster cadence. Separating them lets each move at its natural speed.
 
@@ -110,11 +110,11 @@ The portfolio organizes into four trust tiers, each aligned with a Project NANDA
   |   sm-attest-auditor                                       |      |                 |
   +--------------------------- ↑ AAE envelopes ---------------+      |  sm-conformance |
   |                      BEHAVIORAL TRUST                     |  ←   |                 |
-  |   sm-locp (emits AAEs) · sm-airlock · sm-enclave          |      |  every Protocol |
+  |   sm-airlock · sm-enclave                                 |      |  every Protocol |
   +-----------------------------------------------------------+      |  defines its    |
   |                         MODEL TRUST                       |  ←   |  own vectors;   |
-  |   sm-model-provenance · sm-model-card ·                   |      |  this turns     |
-  |   sm-model-integrity-layer · sm-model-governance          |      |  "passed them"  |
+  |   sm-model-provenance · sm-model-card                     |      |  this turns     |
+  |                                                           |      |  "passed them"  |
   +-----------------------------------------------------------+      |  into a signed, |
   |                         FEDERATION                        |  ←   |  offline-       |
   |   sm-bridge — registry endpoints, Quilt delta sync        |      |  verifiable     |
@@ -130,7 +130,7 @@ The handoffs are well-defined. A Protocol supplies the vectors; `sm-conformance`
 
 | Producer | Output | Consumer |
 |---|---|---|
-| any Protocol (`arp`, AAE, `sm-locp`) | vectors + conformance criteria | the runtime under test, which runs them |
+| any Protocol (`arp`, AAE) | vectors + conformance criteria | the runtime under test, which runs them |
 | the runtime under test | a signed `.nanda/conformance.json` badge via `sm-conformance` | a registry, vendor gate, or regulator |
 | a neutral lab / attested CI | a counter-signed or pipeline-attested badge | a registry admitting the runtime to a federation |
 
@@ -159,7 +159,6 @@ The canonical encoding is RFC 8785 (JCS) over a constrained value space, and sch
 | Package | Role |
 |---|---|
 | [`arp`](https://github.com/Sharathvc23/sm-arp) | Agency Receipt Protocol — first consumer; defines receipt vectors, points here for its badge |
-| [`sm-locp`](https://github.com/Sharathvc23/sm-locp) | Open Compliance Protocol — defeasible-logic engine + W3C VC issuance. Defines its own vectors. |
 | [`sm-attest-viewer`](https://github.com/Sharathvc23/sm-attest-viewer) | Reference renderer for AAE action-envelope streams. |
 | [`sm-bridge`](https://github.com/Sharathvc23/sm-bridge) | NANDA-compatible registry endpoints + Quilt delta sync — a natural consumer of badges at admission. |
 
