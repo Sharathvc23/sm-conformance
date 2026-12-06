@@ -33,8 +33,9 @@ module name no longer shadows the :func:`sm_conformance.verify_badge` function.)
 Exit status:
     0 — badge verifies, and (if asserted) suite_digest matches
     1 — verification failed
-    2 — file not found / not JSON (the badge), or a --pq-trusted-key-file /
-        --pq-pinned-key-file that cannot be used
+    2 — the badge file cannot be read as JSON (not found, a directory, larger
+        than MAX_BADGE_FILE_BYTES, not UTF-8, not JSON, nested too deeply), or a
+        --pq-trusted-key-file / --pq-pinned-key-file that cannot be used
 """
 
 from __future__ import annotations
@@ -67,12 +68,44 @@ if TYPE_CHECKING:
 #: Largest key file this command reads, in bytes.
 MAX_KEY_FILE_BYTES = 4 * 1024 * 1024
 
+#: Largest badge file this command reads, in bytes.
+MAX_BADGE_FILE_BYTES = 4 * 1024 * 1024
+
 _PIN_ALGS = ("ml-dsa-44", "ml-dsa-65", "ml-dsa-87")
 _KID_RE = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 class _KeyFileError(Exception):
     """A ``--pq-trusted-key-file`` or ``--pq-pinned-key-file`` could not be used."""
+
+
+class _BadgeFileError(Exception):
+    """The badge file could not be read as JSON."""
+
+
+def _load_badge_file(path: str) -> Any:
+    """The JSON value in the badge file ``path``.
+
+    The file is the sender's: it is bounded in size before it is parsed, and
+    every way of failing to read it ends in :class:`_BadgeFileError`.
+    """
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(MAX_BADGE_FILE_BYTES + 1)
+    except FileNotFoundError as exc:
+        raise _BadgeFileError(f"file not found: {path}") from exc
+    except OSError as exc:
+        raise _BadgeFileError(f"cannot read {path}: {exc.strerror or exc}") from exc
+    if len(data) > MAX_BADGE_FILE_BYTES:
+        raise _BadgeFileError(f"{path} is larger than {MAX_BADGE_FILE_BYTES} bytes")
+    try:
+        return json.loads(data.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise _BadgeFileError(f"{path} is not UTF-8 text: {exc.reason}") from exc
+    except json.JSONDecodeError as exc:
+        raise _BadgeFileError(f"invalid JSON: {exc}") from exc
+    except RecursionError as exc:
+        raise _BadgeFileError(f"invalid JSON: {path} is nested too deeply") from exc
 
 
 def _load_key_file(path: str, option: str) -> dict[str, Any]:
@@ -367,12 +400,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        envelope = json.loads(Path(args.path).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        print(f"FAIL: file not found: {args.path}", file=sys.stderr)
-        return 2
-    except json.JSONDecodeError as exc:
-        print(f"FAIL: invalid JSON: {exc}", file=sys.stderr)
+        envelope = _load_badge_file(args.path)
+    except _BadgeFileError as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
         return 2
 
     pq_key_resolver: PQKeyResolver | None = None

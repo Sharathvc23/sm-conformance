@@ -258,6 +258,45 @@ def test_cli_invalid_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     assert "invalid JSON" in capsys.readouterr().err
 
 
+def test_cli_hostile_badge_file_is_a_clean_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The badge file is the sender's. Each way of failing to read it exits 2
+    with one ``FAIL:`` line, never a traceback (which would exit 1, the status
+    of a badge that was read and refused)."""
+    from sm_conformance import cli
+
+    deep = tmp_path / "deep.json"
+    deep.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+    latin1 = tmp_path / "latin1.json"
+    latin1.write_bytes('{"runtime": "café"}'.encode("latin-1"))
+    directory = tmp_path / "a-directory"
+    directory.mkdir()
+    cases = [
+        (deep, "nested too deeply"),
+        (latin1, "not UTF-8"),
+        (directory, "cannot read"),
+    ]
+    for path, message in cases:
+        assert verify_badge_main([str(path)]) == 2, path
+        err = capsys.readouterr().err
+        assert err.startswith("FAIL: ") and message in err, err
+        assert "Traceback" not in err
+
+    # Bounded before it is parsed: one byte over the limit is refused unread.
+    assert cli.MAX_BADGE_FILE_BYTES == 4 * 1024 * 1024
+    monkeypatch.setattr(cli, "MAX_BADGE_FILE_BYTES", 16)
+    big = tmp_path / "big.json"
+    big.write_text(json.dumps({"x": "y" * 16}), encoding="utf-8")
+    assert verify_badge_main([str(big)]) == 2
+    assert "larger than 16 bytes" in capsys.readouterr().err
+    at_limit = tmp_path / "at-limit.json"
+    at_limit.write_text('{"x": "0123456"}', encoding="utf-8")  # exactly 16 bytes
+    assert at_limit.stat().st_size == 16
+    # Read, parsed, and refused as a badge (exit 1), not as a file (exit 2).
+    assert verify_badge_main([str(at_limit)]) == 1
+
+
 def test_cli_rejects_tampered_badge(
     tmp_path: Path, signing_key: bytes, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -46,7 +46,9 @@ built. Normative text: SPEC §16.
   `--pq-pinned-key-file` (read only), `--pq-trust-inline-pub`. Every run prints the
   post-quantum status, and a signature that was present but not checked is never
   reported with a bare `OK`. Output for a badge without a container is unchanged
-  except for that status line.
+  except for that status line. A badge file that cannot be read as JSON (a directory,
+  not UTF-8, nested too deeply, larger than 4 MiB) now exits 2 with a `FAIL:` line
+  instead of a traceback.
 - **Optional dependency.** New extra `pq = ["sm-signing[pq]>=0.3.1"]`; core dependencies
   are unchanged. Without it the package imports and behaves as before: a container is
   `not-checked` / `backend-unavailable` under `auto` and rejected under `pq-required`,
