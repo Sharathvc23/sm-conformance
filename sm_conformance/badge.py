@@ -576,8 +576,11 @@ class SignatureReport:
 
     @property
     def pq_verified(self) -> bool | None:
-        """``True`` verified, ``False`` failed, ``None`` not checked."""
-        if self.pq_status == _pq.PQ_VERIFIED:
+        """``True`` verified under a key the verifier vouches for (``pq_key_source``
+        ``resolver`` or ``pinned``), ``False`` failed, ``None`` otherwise: not
+        checked, or verified only under the badge's own ``pub``, which anyone who
+        can forge the Ed25519 signature can produce."""
+        if _pq.is_trusted_verified(self.pq_status, self.pq_key_source):
             return True
         if self.pq_status == _pq.PQ_FAILED:
             return False
@@ -741,10 +744,14 @@ def verify_signatures(
     is used; an entry whose ``pub`` is a different key fails (``key-conflict``).
     A resolver that knows the key but holds it for another signer raises
     :class:`sm_conformance.PQKeyIssuerError`, and the badge is rejected under
-    ``"auto"`` and ``"pq-required"`` (``key-issuer-mismatch``);
-    :func:`sm_conformance.pq_issuer_key_resolver` builds such a resolver from a map
-    of signers to keys. Otherwise the key is the entry's ``pub``, or the key
-    recorded in the signer's pin.
+    ``"auto"`` and ``"pq-required"`` (``key-issuer-mismatch``). One that returns
+    ``None`` instead leaves the entry ``not-checked`` / ``key-untrusted``: rejected
+    under ``"pq-required"``, accepted on Ed25519 under ``"auto"``. A resolver that
+    holds keys for this signer, but not the one named, raises
+    :class:`sm_conformance.PQKeyNotEnrolledError` (see ``pq_trust_inline_pub``
+    below). :func:`sm_conformance.pq_issuer_key_resolver` builds a resolver that
+    does both from a map of signers to keys. Otherwise the key is the entry's
+    ``pub``, or the key recorded in the signer's pin.
 
     **Binding store.** ``pq_binding_store`` is read, never written, unless
     ``pq_pin_new`` is set. It is looked up under the badge's ``signed_by``. If
@@ -756,7 +763,12 @@ def verify_signatures(
 
     ``pq_trust_inline_pub=True`` lets a key from ``pub`` alone satisfy
     ``"pq-required"``. That is trust on first use: it shows that *some* ML-DSA key
-    signed the badge, not that the key is the signer's. ``pq_pin_new=True`` pins
+    signed the badge, not that the key is the signer's. It applies only to a
+    signer the verifier has no record of: for a signer the resolver holds keys for
+    (it raised ``PQKeyNotEnrolledError``) or one with a pin, a different in-badge
+    key is treated as without the switch, never satisfies ``"pq-required"`` and is
+    never pinned. Even when it is trusted, ``pq_verified`` stays ``None`` and no
+    ``pq_signature`` gate is claimed for it. ``pq_pin_new=True`` pins
     the signer's key when it has no pin yet, the badge is accepted and every
     entry verified; it needs ``pq_binding_store``. The pin is the last thing this
     function does: a badge it rejects leaves no pin. This function does not look

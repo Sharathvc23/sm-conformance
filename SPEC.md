@@ -466,12 +466,19 @@ fails them. Then, as step (5a), for a badge that carries the container:
 1. **The verifier's key resolver**: a lookup by `(issuer, alg, kid)`, where `issuer` is
    the `signed_by` of the badge being verified, into the keys the verifier trusts **for
    that signer**. A key is trusted only for the signer it was registered for: a key held
-   for one signer **MUST NOT** verify a badge of another. When a verifier knows the key
-   but holds it for another signer, the entry fails (`key-issuer-mismatch`) under `auto`
-   and `pq-required`. When a verifier has a resolver it **MUST** consult it for every
-   entry, with or without `pub`. A key it returns is the key that is used; if the entry
-   also carries a `pub` that decodes to a different key, the entry fails
-   (`key-conflict`). An in-badge `pub` **MUST NOT** override the resolver.
+   for one signer **MUST NOT** verify a badge of another. Such a key is never verified
+   for the other signer under any policy. Whether the badge is also *rejected* under
+   `auto` depends on what the resolver says. A resolver that reports that it knows the
+   key but holds it for another signer (in the reference implementation, by raising
+   `PQKeyIssuerError`, as `pq_issuer_key_resolver` does) makes the entry fail
+   (`key-issuer-mismatch`) under `auto` and `pq-required`. A resolver that only answers
+   "no key for this signer" leaves the entry `not-checked` / `key-untrusted`: the badge is
+   rejected under `pq-required` and accepted on its Ed25519 signature under `auto`, like
+   any badge whose post-quantum signature cannot be trusted (§16.9). When a verifier has
+   a resolver it **MUST** consult it for every entry, with or without `pub`. A key it
+   returns is the key that is used; if the entry also carries a `pub` that decodes to a
+   different key, the entry fails (`key-conflict`). An in-badge `pub` **MUST NOT**
+   override the resolver.
 2. Otherwise **the entry's own `pub`**; or, if the entry has none and names the key
    pinned for the signer (§16.7), the key recorded in that pin.
 
@@ -479,7 +486,20 @@ fails them. Then, as step (5a), for a badge that carries the container:
 nothing for the signer's `kid`, an entry that verifies under its own `pub` is reported
 `not-checked` / `key-untrusted` under `auto` as under `pq-required`: the verifier was
 asked and does not know the key. Only a verifier that opted in to in-badge keys
-(`pq_trust_inline_pub`) counts it.
+(`pq_trust_inline_pub`) counts it, and only for a signer it has no record of (below).
+
+**An in-badge key never overrides an enrolled signer.** Trust on first use
+(`pq_trust_inline_pub`) applies only to a signer for which the verifier's resolver holds
+no key and its binding store holds no pin. For a signer the resolver holds keys for, an
+entry whose key comes only from its own `pub` is treated exactly as without the switch:
+`not-checked` / `key-untrusted`, so the badge is rejected under `pq-required`, accepted
+on its Ed25519 signature under `auto`, and never pinned (§16.7). For a pinned signer,
+any key but the pinned one is a `binding-mismatch` (§16.7). Otherwise the switch would
+let whoever can forge the Ed25519 signature replace the very key the verifier holds for
+that signer. A resolver therefore has to say when it holds keys for a signer but not the
+one asked for; in the reference implementation it raises `PQKeyNotEnrolledError`, as
+`pq_issuer_key_resolver` does. A resolver that answers only "no key" cannot be told
+from one that has never heard of the signer.
 
 The verifier reports the source of the key (§16.6): `resolver`; `pinned`, when it is the
 key pinned for the signer; or `inline`, when only the badge's own `pub` vouches for it.
@@ -510,9 +530,9 @@ signature, and that attacker can replace the container and put a key of their ow
 `pub`. A wrong signature under an in-badge key still fails the badge, so `pq-required`
 is never more lenient than `auto`. Without a resolver and without a pin, `pq-required`
 rejects every badge. A verifier **MAY** opt in to counting in-badge keys
-(`pq_trust_inline_pub`); that is trust on first use — it establishes that the holder of
-*some* ML-DSA key signed the badge, not that the key is the signer's — and the result
-still reports the key as `inline`.
+(`pq_trust_inline_pub`) for signers it has no record of; that is trust on first use — it
+establishes that the holder of *some* ML-DSA key signed the badge, not that the key is
+the signer's — and the result still reports the key as `inline`.
 
 An entry that names an algorithm outside the set of §16.2 rejects the badge under `auto`
 and `pq-required`, even next to an entry that verifies.
@@ -548,7 +568,13 @@ treat `not-checked` as `verified`:
 
 A rejection by this section is reported at stage `pq_signature`, distinct from an
 Ed25519 or schema failure. `pq_signature` is named among the gates that passed (§10)
-only when `pq_status` is `verified`.
+only when `pq_status` is `verified` **and** `pq_key_source` is `resolver` or `pinned`. A
+signature that verified only under the badge's own `pub` (`pq_key_source` `inline`) is
+reported as `pq_status` `verified`, because the signature is mathematically valid, but it
+is not a gate that passed and **MUST NOT** be reported as a verified post-quantum
+signature on its own: whoever can forge the Ed25519 signature can produce one. In the
+reference implementation `pq_verified` is `True` only in the same case as the gate,
+`False` when `pq_status` is `failed`, and `None` otherwise.
 
 | Reason | Status | Meaning |
 |---|---|---|
@@ -601,7 +627,8 @@ rejected (`binding-mismatch`).
 **Never pin an in-badge key.** A pin is written only for a key the verifier vouches for:
 one its resolver returned, or one already pinned. A key that only the badge's own `pub`
 vouches for is pinned only when the verifier also opted in to in-badge keys
-(`pq_trust_inline_pub`); that is trust on first use. Otherwise whoever can forge the
+(`pq_trust_inline_pub`) and has no record of the signer (§16.4): no key in its resolver,
+no pin. That is trust on first use. Otherwise whoever can forge the
 Ed25519 signature could pin an ML-DSA key of their own and lock the real signer out.
 The badge is still accepted or rejected as without `pq_pin_new`; its report says that no
 pin was written.
@@ -650,7 +677,8 @@ propagates to the caller.
 Ed25519 signature can remove both extension members and re-sign, producing a badge that
 is accepted with `pq_present` false; or replace the container with one for a key of
 their own, producing a badge that is accepted with `pq_status` `verified` and
-`pq_key_source` `inline`. `auto` is the migration policy: for a signer without a pin it
+`pq_key_source` `inline` (or, when the verifier's resolver does not know that key,
+`not-checked` / `key-untrusted`); neither is a `pq_signature` gate (§16.6). `auto` is the migration policy: for a signer without a pin it
 never rejects a badge that is valid without this section, and it rejects every badge
 whose post-quantum signature is present, checkable and wrong. Only `pq-required`, or a
 pin, resists a forged Ed25519 signature, and only because it accepts nothing but a key
@@ -692,10 +720,12 @@ only when a container has to be made or checked.
   `BadgeVerdict` and `SignatureReport` carry the fields of §16.6; a rejection raises
   `PQVerificationError`, a `VerificationError` whose `stage` is `pq_signature`.
   `pq_key_resolver` is called as `(issuer, alg, kid)`; `pq_issuer_key_resolver` builds
-  one from a map of signers to their keys, and raises `PQKeyIssuerError` for a key held
-  for another signer.
+  one from a map of signers to their keys. It raises `PQKeyIssuerError` for a key held
+  for another signer, and `PQKeyNotEnrolledError` for a signer it holds keys for when the
+  key asked for is none of them; a resolver written by hand should do the same (§16.4).
 - CLI: `--pq-policy`, `--pq-trusted-key-file` (a JSON object mapping each signer's
   `did:key` to its multibase ML-DSA keys), `--pq-pinned-key-file` (read only; the CLI
-  never pins) and `--pq-trust-inline-pub`. Every run prints the post-quantum status; a
+  never pins) and `--pq-trust-inline-pub` (only for signers neither file lists). Every
+  run prints the post-quantum status; a
   signature that is present and not checked, or verified only under the badge's own key,
   is never reported with a bare `OK`.

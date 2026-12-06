@@ -29,17 +29,27 @@ built. Normative text: SPEC §16.
   resolver, or the pin for the signer) — a key that only the badge's own `pub` vouches
   for does not count; missing container, key or extra all reject. The resolver is called
   as `(issuer, alg, kid)` and trusts a key for one signer only: a key held for another
-  signer rejects the badge (`key-issuer-mismatch`), and the new `pq_issuer_key_resolver`
-  builds such a resolver from a map of signers to keys. The resolver is always consulted
+  signer is never verified for this one. The new `pq_issuer_key_resolver` builds such a
+  resolver from a map of signers to keys; it raises the new `PQKeyIssuerError` for a key
+  held for another signer, which rejects the badge under `auto` too
+  (`key-issuer-mismatch`). A resolver that returns `None` instead gets `not-checked` /
+  `key-untrusted` under `auto` and a rejection under `pq-required`. The resolver is always consulted
   and wins over `pub`; when it returns nothing the badge's own `pub` is not used instead
   (`key-untrusted`). Verification never pins unless `pq_pin_new=True`, then only after
   every check has accepted the badge, and only a key the verifier vouches for (an
-  in-badge key needs `pq_trust_inline_pub=True` as well). A pin makes `auto` as strict
+  in-badge key needs `pq_trust_inline_pub=True` as well). `pq_trust_inline_pub` is trust
+  on first use, and applies only to a signer the verifier has no record of: for a signer
+  its resolver holds keys for (the resolver raises the new `PQKeyNotEnrolledError`, as
+  `pq_issuer_key_resolver` does) or one with a pin, a different in-badge key is never
+  trusted, never satisfies `pq-required` and is never pinned. A pin makes `auto` as strict
   as `pq-required` for that signer; container sizes, counts and depth are bounded.
 - **Reporting.** `BadgeVerdict` (and the new `SignatureReport`) gain `classical_ok`,
   `pq_present`, `pq_status`, `pq_reason`, `pq_detail`, `pq_key_source`,
-  `pq_pin_required` and `pq_verified`; `"pq_signature"` is in `gates` only when a
-  post-quantum signature verified. A post-quantum rejection raises the new
+  `pq_pin_required` and `pq_verified`. `pq_verified` is `True`, and `"pq_signature"` is
+  in `gates`, only when a post-quantum signature verified under a key the verifier vouches
+  for (resolver or pin); one that verified only under the badge's own `pub` is reported
+  as `pq_status == "verified"`, `pq_key_source == "inline"`, and is neither. A
+  post-quantum rejection raises the new
   `PQVerificationError` (a `VerificationError`, `stage == "pq_signature"`); from
   `verify_countersigned` it is a `CountersignPQError`, which is also a `CountersignError`.
 - **CLI.** `--pq-policy`, `--pq-trusted-key-file` (signer `did:key` to its keys),

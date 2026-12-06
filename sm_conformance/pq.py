@@ -113,11 +113,24 @@ PQ_KEY_SOURCES = (PQ_KEY_RESOLVER, PQ_KEY_PINNED, PQ_KEY_INLINE)
 #: ``pub``, and a key it returns is the key that is used: it is checked against
 #: ``kid``, and an entry whose ``pub`` is a different key fails
 #: (``key-conflict``). Returns ``None`` when it has no key for that issuer under
-#: that ``kid``. When it knows the key but holds it for a different issuer it
-#: SHOULD raise :class:`PQKeyIssuerError`, which rejects the badge
-#: (``key-issuer-mismatch``). If it raises anything else, or returns anything
-#: else, the badge is rejected (``resolver-error``).
-#: :func:`pq_issuer_key_resolver` builds one from a map of issuers to keys.
+#: that ``kid``. Returning ``None`` never rejects a badge by itself: under
+#: ``auto`` the entry is then ``not-checked`` / ``key-untrusted`` (the badge is
+#: accepted on its Ed25519 signature), under ``pq-required`` the badge is
+#: rejected. Two exceptions let a resolver say more than ``None``:
+#:
+#: * :class:`PQKeyIssuerError`: it knows the key, but holds it for a different
+#:   issuer. The badge is rejected under ``auto`` as well (``key-issuer-mismatch``).
+#:   A resolver MUST raise it for the badge to be rejected under ``auto``.
+#: * :class:`PQKeyNotEnrolledError`: it holds keys for this issuer, and the
+#:   ``kid`` is not one of them. Treated as ``None``, except that trust on first
+#:   use (``pq_trust_inline_pub``) is then refused for this issuer: an in-badge
+#:   key never overrides a signer the resolver knows. A resolver that holds keys
+#:   per issuer MUST raise it, or ``pq_trust_inline_pub`` cannot tell an enrolled
+#:   signer from an unknown one.
+#:
+#: If it raises anything else, or returns anything else, the badge is rejected
+#: (``resolver-error``). :func:`pq_issuer_key_resolver` builds a resolver that
+#: follows this whole contract from a map of issuers to keys.
 PQKeyResolver = Callable[[str, str, str], bytes | None]
 
 #: Longest text accepted as an Ed25519 ``did:key`` before it is decoded. The one
@@ -154,6 +167,19 @@ class PQKeyIssuerError(LookupError):
     """
 
 
+class PQKeyNotEnrolledError(LookupError):
+    """Raised by a key resolver: it holds ML-DSA keys for this issuer, and the
+    key named by ``kid`` is not one of them.
+
+    It is "no key" for this entry, as ``None`` is, with one difference: the
+    issuer is enrolled, so a key that only the badge's own ``pub`` vouches for is
+    never trusted for it, even with ``pq_trust_inline_pub=True``. Trust on first
+    use applies only to a signer the verifier has no record of. Under ``auto``
+    the entry is ``not-checked`` / ``key-untrusted``, under ``pq-required`` the
+    badge is rejected, and with ``pq_pin_new`` the in-badge key is never pinned.
+    """
+
+
 def is_canonical_did_key(did_key: object) -> bool:
     """Whether ``did_key`` is an Ed25519 ``did:key`` in its one canonical spelling.
 
@@ -186,8 +212,11 @@ def pq_issuer_key_resolver(
     The resolver returns a key only for the issuer it is listed under. Asked for
     a key that is listed, but only under other issuers, it raises
     :class:`PQKeyIssuerError`, so the badge is rejected (``key-issuer-mismatch``)
-    under ``auto`` as well as ``pq-required``. Asked for a key it does not hold
-    at all, it returns ``None``.
+    under ``auto`` as well as ``pq-required``. Asked about an issuer it holds
+    keys for, under a ``kid`` that is none of them, it raises
+    :class:`PQKeyNotEnrolledError`, so ``pq_trust_inline_pub`` cannot put an
+    in-badge key in place of the issuer's enrolled keys. Asked about an issuer it
+    holds no key for, it returns ``None``.
 
     Raises ``ValueError`` / ``TypeError`` for a map that is not of this shape (an
     issuer that is not a canonical Ed25519 ``did:key``, a key that is not a
@@ -208,6 +237,7 @@ def pq_issuer_key_resolver(
         raise ValueError(f"more than {MAX_TRUSTED_ISSUERS} issuers")
     by_issuer: dict[tuple[str, str, str], bytes] = {}
     known: set[tuple[str, str]] = set()
+    enrolled: set[str] = set()
     for issuer, keys in trusted.items():
         if not is_canonical_did_key(issuer):
             raise ValueError(f"issuer is not a canonical Ed25519 did:key: {_short(issuer)}")
@@ -230,14 +260,21 @@ def pq_issuer_key_resolver(
             kid = "sha256:" + hashlib.sha256(raw).hexdigest()
             by_issuer[(issuer, str(alg), kid)] = raw
             known.add((str(alg), kid))
+            enrolled.add(issuer)
 
     def resolve(issuer: str, alg: str, kid: str) -> bytes | None:
         found = by_issuer.get((issuer, str(alg), kid))
-        if found is None and (str(alg), kid) in known:
+        if found is not None:
+            return found
+        if (str(alg), kid) in known:
             raise PQKeyIssuerError(
                 f"key {kid} is trusted for another issuer, not for {_short(issuer)}"
             )
-        return found
+        if issuer in enrolled:
+            raise PQKeyNotEnrolledError(
+                f"key {kid} is not one of the keys trusted for {_short(issuer)}"
+            )
+        return None
 
     return resolve
 
@@ -563,7 +600,11 @@ def check(
     ``trust_inline_pub`` lets a key that only the badge's own ``pub`` vouches for
     be trusted: it satisfies ``pq-required``, it counts under ``auto`` when a
     resolver holds no key for the signer, and ``pin_new`` may pin it (trust on
-    first use). Without it:
+    first use). It applies only to a signer the verifier has no record of. For a
+    signer the resolver holds keys for (it raised :class:`PQKeyNotEnrolledError`)
+    or one with a pin, an in-badge key that differs from the enrolled key is
+    treated exactly as without the switch: never trusted, never pinned. Without
+    it:
 
     * when a ``resolver`` is given and returns nothing for this signer's ``kid``,
       an entry that verifies only under its own ``pub`` is ``not-checked`` /
@@ -690,13 +731,14 @@ def _verify_container(
     rules on top of it (issuer mismatch, inline-only keys). Pins, if any, are
     only staged in ``stage``; nothing is written to the verifier's store here."""
     refused: dict[tuple[str, str], str] = {}
+    enrolled: set[tuple[str, str]] = set()
     try:
         result = verify_hybrid(
             container if present else None,
             canonical_for,
             classical_ok=True,
             policy=policy,
-            resolver=_for_issuer(resolver, subject, refused),
+            resolver=_for_issuer(resolver, subject, refused, enrolled),
             binding_store=store,
             subject=subject if store is not None else None,
             trust_inline_pub=trust_inline_pub,
@@ -734,10 +776,20 @@ def _verify_container(
         key_source=None if result.key_source is None else str(result.key_source),
         pin_required=bool(result.pin_required),
     )
-    if trust_inline_pub:
+    # Trust on first use is for a signer the verifier has no record of. When the
+    # resolver said it holds keys for this signer, an in-badge key is treated as
+    # without the switch. (A pinned signer needs nothing here: the profile
+    # implementation already refuses any key but the pinned one.)
+    if trust_inline_pub and not enrolled:
         return checked
     return _distrust_inline(
-        checked, result.entries, resolver=resolver, stage=stage, subject=subject
+        checked,
+        result.entries,
+        policy=policy,
+        resolver=resolver,
+        stage=stage,
+        subject=subject,
+        enrolled=bool(enrolled),
     )
 
 
@@ -745,19 +797,24 @@ def _distrust_inline(
     checked: PQCheck,
     entries: Sequence[Any],
     *,
+    policy: str,
     resolver: PQKeyResolver | None,
     stage: DeferredPins | None,
     subject: str,
+    enrolled: bool,
 ) -> PQCheck:
     """The rule for a key only the badge carries, when the verifier has not
-    opted in to trusting such a key (``trust_inline_pub=False``).
+    opted in to trusting such a key (``trust_inline_pub=False``), or has opted in
+    but the resolver holds keys for this signer (``enrolled``).
 
     1. With a resolver, an entry that verified only under its own ``pub`` is not
        trusted: the resolver was asked and holds no key for this signer's
-       ``kid``. Under ``auto`` the result becomes ``not-checked`` /
-       ``key-untrusted`` unless another entry verified under a trusted key.
-       (Under ``pq-required``, and for a pinned signer, the profile
-       implementation already reports such an entry as ``key-untrusted``.)
+       ``kid``. Unless another entry verified under a trusted key, the result
+       becomes ``not-checked`` / ``key-untrusted``: accepted on Ed25519 under
+       ``auto``, rejected under ``pq-required``. (Without the switch the profile
+       implementation already reports such an entry as ``key-untrusted`` under
+       ``pq-required``, and for a pinned signer; with the switch it does not,
+       which is why ``pq-required`` is handled here too.)
     2. A pin staged on the strength of such an entry is withdrawn: a pin is
        written only when every entry verified under a key the verifier vouches
        for.
@@ -783,34 +840,59 @@ def _distrust_inline(
             checked = replace(
                 checked,
                 key_source=str(trusted[0].key_source),
-                detail=f"accepted under 'auto': {trusted[0].detail}",
+                detail=f"accepted under '{policy}': {trusted[0].detail}",
             )
         else:
+            accepted = policy != "pq-required" and not checked.pin_required
+            holds = (
+                "holds other keys for this signer, so pq_trust_inline_pub does not apply"
+                if enrolled
+                else "holds no key for this signer and kid"
+            )
             checked = replace(
                 checked,
-                accepted=not checked.pin_required,
+                accepted=accepted,
                 status=PQ_NOT_CHECKED,
                 reason="key-untrusted",
                 detail=(
-                    "accepted under 'auto': the ML-DSA signature verifies only under the "
-                    "badge's own 'pub', and the key resolver holds no key for this signer "
-                    "and kid, so the post-quantum signature is not trusted"
+                    f"{'accepted' if accepted else 'rejected'} under '{policy}': the ML-DSA "
+                    f"signature verifies only under the badge's own 'pub', and the key "
+                    f"resolver {holds}; the post-quantum signature is not trusted"
                 ),
                 key_source=PQ_KEY_INLINE,
             )
     if stage is not None and stage.unstage(subject):
+        why = (
+            "the key resolver holds other keys for this signer"
+            if enrolled
+            else "pq_trust_inline_pub=True pins it on first use"
+        )
         checked = replace(
             checked,
             detail=(
                 f"{checked.detail}; no pin was written: only the badge's own 'pub' vouches "
-                "for its key (pq_trust_inline_pub=True pins it on first use)"
+                f"for its key ({why})"
             ),
         )
     return checked
 
 
+def is_trusted_verified(status: str, key_source: str | None) -> bool:
+    """Whether a post-quantum outcome is a verified signature under a key the
+    verifier vouches for (its resolver, or the signer's pin).
+
+    A signature that verified only under the badge's own ``pub`` is not: anyone
+    who can forge the Ed25519 signature can produce one. It is what
+    ``pq_verified`` and the ``pq_signature`` gate report.
+    """
+    return status == PQ_VERIFIED and key_source in (PQ_KEY_RESOLVER, PQ_KEY_PINNED)
+
+
 def _for_issuer(
-    resolver: PQKeyResolver | None, issuer: str, refused: dict[tuple[str, str], str]
+    resolver: PQKeyResolver | None,
+    issuer: str,
+    refused: dict[tuple[str, str], str],
+    enrolled: set[tuple[str, str]],
 ) -> Callable[[Any, str], bytes | None] | None:
     """``resolver`` narrowed to one issuer: the ``(alg, kid)`` resolver the
     profile implementation is given for one badge.
@@ -819,7 +901,9 @@ def _for_issuer(
     implementation only ever sees keys the verifier's resolver returned for
     ``issuer``, so no key held for another signer can come out as trusted. A
     :class:`PQKeyIssuerError` is noted in ``refused`` and raised again: the
-    implementation then fails the entry, and :func:`check` reports why.
+    implementation then fails the entry, and :func:`check` reports why. A
+    :class:`PQKeyNotEnrolledError` is noted in ``enrolled`` and answered with
+    ``None``: no key for this entry, and no trust on first use for this issuer.
     """
     if resolver is None:
         return None
@@ -827,6 +911,9 @@ def _for_issuer(
     def resolve(alg: Any, kid: str) -> bytes | None:
         try:
             return resolver(issuer, str(alg), kid)
+        except PQKeyNotEnrolledError:
+            enrolled.add((str(alg), kid))
+            return None
         except PQKeyIssuerError as exc:
             refused[(str(alg), kid)] = str(exc) or "the key is trusted for another issuer"
             raise

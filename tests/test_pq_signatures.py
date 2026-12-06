@@ -19,7 +19,9 @@ Ways to get a wrong answer WITHOUT an exception, and the test that excludes each
     badge that changed by one byte (``test_default_output_is_byte_identical``,
     ``test_issuing_does_not_modify_the_callers_payload``);
   * ``not-checked`` reported as verified, or ``pq_signature`` claimed in
-    ``gates`` when nothing verified (``test_not_checked_is_never_verified``);
+    ``gates`` when nothing verified (``test_not_checked_is_never_verified``), or
+    when the only verified key is the badge's own ``pub``
+    (``test_hybrid_badge_under_each_policy``, ``test_report_properties``);
   * an unknown policy name quietly treated as a weaker one
     (``test_unknown_policy_is_an_error``).
 """
@@ -453,15 +455,24 @@ def test_hybrid_badge_under_each_policy() -> None:
         "verified",
         "verified",
     )
-    assert auto.pq_verified is True and auto.pq_key_source == "inline"
-    assert auto.gates == ("signature", "pq_signature", "accounting", "future_skew", "pass")
+    # Verified only under the key the badge itself carries: not a gate that
+    # passed, and not pq_verified (anyone who can forge Ed25519 can produce it).
+    assert auto.pq_verified is None and auto.pq_key_source == "inline"
+    assert auto.gates == ("signature", "accounting", "future_skew", "pass")
     assert auto.payload == hybrid["payload"] and auto.signed_by == hybrid["signed_by"]
 
     required = verify_badge(
         hybrid, now=NOW, pq_policy="pq-required", pq_key_resolver=resolver_for(signer)
     )
     assert (required.pq_status, required.pq_key_source) == ("verified", "resolver")
+    assert required.pq_verified is True
+    assert required.gates == ("signature", "pq_signature", "accounting", "future_skew", "pass")
     assert "ml-dsa-65" in required.pq_detail
+
+    # Trust on first use accepts under pq-required, and still claims no gate.
+    tofu = verify_badge(hybrid, now=NOW, pq_policy="pq-required", pq_trust_inline_pub=True)
+    assert (tofu.pq_status, tofu.pq_key_source, tofu.pq_verified) == ("verified", "inline", None)
+    assert "pq_signature" not in tofu.gates
 
 
 def test_not_checked_is_never_verified() -> None:
@@ -484,10 +495,19 @@ def test_not_checked_is_never_verified() -> None:
 def test_report_properties() -> None:
     base: dict[str, Any] = dict(payload={}, signed_by="did:key:z")
     assert SignatureReport(**base).pq_verified is None
-    assert SignatureReport(**base, pq_status="verified").pq_verified is True
+    # Verified counts as verified only under a key the verifier vouches for.
+    for source in ("resolver", "pinned"):
+        verified = SignatureReport(**base, pq_status="verified", pq_key_source=source)
+        assert verified.pq_verified is True
+    assert SignatureReport(**base, pq_status="verified").pq_verified is None
+    assert SignatureReport(**base, pq_status="verified", pq_key_source="inline").pq_verified is None
     assert SignatureReport(**base, pq_status="failed").pq_verified is False
     gates: dict[str, Any] = dict(countersigned=False, countersigned_by=None, method=None, gates=())
     assert BadgeVerdict(**base, **gates, pq_status="failed").pq_verified is False
+    inline = BadgeVerdict(**base, **gates, pq_status="verified", pq_key_source="inline")
+    assert inline.pq_verified is None
+    pinned = BadgeVerdict(**base, **gates, pq_status="verified", pq_key_source="pinned")
+    assert pinned.pq_verified is True
     # A verdict built the 0.4.0 way still constructs, with honest defaults.
     old_style = BadgeVerdict({}, "did:key:z", False, None, None, ("signature",))
     assert (old_style.pq_present, old_style.pq_status, old_style.pq_reason) == (
@@ -562,7 +582,7 @@ def test_cli_reports_the_post_quantum_status(
     assert out.splitlines()[0].startswith("OK (post-quantum signature verified only under")
     assert "NOT under a key this verifier trusts" in out.splitlines()[0]
     assert "post-quantum signature: VERIFIED, key NOT trusted" in out and "key_source=inline" in out
-    assert "gates=signature,pq_signature," in out
+    assert "gates=signature,accounting," in out
 
     assert cli_main([hybrid, "--pq-policy", "pq-required"]) == 1
     assert "FAIL: pq_signature:" in capsys.readouterr().err
@@ -575,6 +595,7 @@ def test_cli_reports_the_post_quantum_status(
         "    post-quantum signature: VERIFIED (status=verified reason=verified "
         "policy=pq-required key_source=resolver)"
     ) in out.splitlines()
+    assert "gates=signature,pq_signature," in out
     assert cli_main([hybrid, "--pq-policy", "pq-required", "--pq-trust-inline-pub"]) == 0
     assert "key NOT trusted" in capsys.readouterr().out
 

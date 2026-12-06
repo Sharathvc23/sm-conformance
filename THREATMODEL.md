@@ -123,8 +123,10 @@ working reference for consuming these badges.
    in your key resolver, registered for that runtime's `did:key` only, or as a pin
    (`pq_binding_store`, enrolled with `pq_pin_new` together with a resolver that vouches
    for the key; an in-badge key is pinned only with `pq_trust_inline_pub`, which is trust
-   on first use) — verify with `pq_policy="pq-required"`, and read `pq_status` / `pq_key_source` rather
-   than inferring them from acceptance. `not-checked` is not `verified`.
+   on first use and never applies to a runtime your resolver or store already knows) —
+   verify with `pq_policy="pq-required"`, and read `pq_verified` / `pq_key_source` rather
+   than inferring them from acceptance. `not-checked` is not `verified`, and a signature
+   verified only under the badge's own key (`pq_key_source == "inline"`) is not trusted.
 6. **Establish recency (strongest signal first):**
    - **Preferred:** require a rung-2 `method:"lab-rerun"` — an independently timestamped
      re-run is a stronger freshness guarantee than any self-asserted age check.

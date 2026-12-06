@@ -67,9 +67,13 @@ class BadgeVerdict:
     The ``pq_*`` fields report the badge's optional post-quantum signatures
     (SPEC.md §16) separately from the Ed25519 one, and never change the verdict
     on their own: a verdict with ``pq_status == "not-checked"`` rests on the
-    Ed25519 signature only. ``"pq_signature"`` appears in ``gates`` only when a
-    post-quantum signature actually verified. For a counter-signed badge they
-    describe the inner badge; the counter-signature is Ed25519 only.
+    Ed25519 signature only. ``"pq_signature"`` appears in ``gates``, and
+    ``pq_verified`` is ``True``, only when a post-quantum signature verified under
+    a key the verifier vouches for (``pq_key_source`` ``resolver`` or ``pinned``);
+    a signature that verified only under the badge's own ``pub`` is reported as
+    ``pq_status == "verified"`` with ``pq_key_source == "inline"``, and is neither.
+    For a counter-signed badge they describe the inner badge; the
+    counter-signature is Ed25519 only.
     """
 
     payload: dict[str, Any]
@@ -97,8 +101,11 @@ class BadgeVerdict:
 
     @property
     def pq_verified(self) -> bool | None:
-        """``True`` verified, ``False`` failed, ``None`` not checked."""
-        if self.pq_status == _pq.PQ_VERIFIED:
+        """``True`` verified under a key the verifier vouches for (``pq_key_source``
+        ``resolver`` or ``pinned``), ``False`` failed, ``None`` otherwise: not
+        checked, or verified only under the badge's own ``pub``, which anyone who
+        can forge the Ed25519 signature can produce."""
+        if _pq.is_trusted_verified(self.pq_status, self.pq_key_source):
             return True
         if self.pq_status == _pq.PQ_FAILED:
             return False
@@ -187,7 +194,8 @@ def verify_badge(
     ``"pq-required"`` — a post-quantum signature must verify under a key this
     verifier trusts **for the badge's signer**, from ``pq_key_resolver`` or
     pinned for the signer in ``pq_binding_store`` (the badge's own ``pub`` is not
-    such a key unless ``pq_trust_inline_pub``), and a missing container, key or
+    such a key unless ``pq_trust_inline_pub``, and even then only for a signer
+    with no key in the resolver and no pin), and a missing container, key or
     ``pq`` extra rejects; ``"classical"`` — the container is ignored.
     ``pq_key_resolver(issuer, alg, kid)`` is asked about the badge's own
     ``signed_by`` only: a key it holds for another signer is not a key for this
@@ -262,9 +270,10 @@ def verify_badge(
     payload = signatures.payload
     signed_by = signatures.signed_by
     gates.append("signature")
-    # Claimed only when a post-quantum signature actually verified: "not checked"
-    # is not a gate that passed.
-    if signatures.pq_status == _pq.PQ_VERIFIED:
+    # Claimed only when a post-quantum signature verified under a key the verifier
+    # vouches for: "not checked" is not a gate that passed, and neither is a
+    # signature under a key that only the badge itself carries.
+    if _pq.is_trusted_verified(signatures.pq_status, signatures.pq_key_source):
         gates.append("pq_signature")
 
     # (6) corpus pin.

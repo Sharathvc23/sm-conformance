@@ -153,6 +153,7 @@ badge["payload"]["extensions"]
 verdict = verify_badge(badge)                # pq_policy="auto" is the default
 verdict.classical_ok, verdict.pq_status      # True, "verified"
 verdict.pq_key_source                        # "inline": only the badge vouches for the key
+verdict.pq_verified                          # None: an in-badge key is not a trusted one
 
 verify_badge(badge, pq_policy="classical")   # ignore it: what an older verifier does
 
@@ -166,7 +167,7 @@ resolver = pq_issuer_key_resolver(
     {badge["signed_by"]: [multikey_encode(SigAlg.ML_DSA_65, pq.public_key_bytes())]}
 )
 verdict = verify_badge(badge, pq_policy="pq-required", pq_key_resolver=resolver)
-verdict.pq_key_source                        # "resolver"
+verdict.pq_key_source, verdict.pq_verified   # "resolver", True; "pq_signature" in gates
 
 verify_badge(badge, pq_policy="pq-required")  # raises PQVerificationError: key-untrusted
 ```
@@ -181,8 +182,12 @@ verify_badge(badge, pq_policy="pq-required")  # raises PQVerificationError: key-
 `pq_present`, `pq_status` (`"verified"`, `"failed"` or `"not-checked"`), `pq_reason`,
 `pq_key_source` (`"resolver"`, `"pinned"`, `"inline"` or `None`), `pq_pin_required`,
 and `pq_verified` (`True` / `False` / `None`). A verdict with
-`pq_status == "not-checked"` rests on the Ed25519 signature only, and `"pq_signature"`
-is in `gates` only when a post-quantum signature actually verified. A post-quantum
+`pq_status == "not-checked"` rests on the Ed25519 signature only. `pq_verified` is
+`True`, and `"pq_signature"` is in `gates`, only when a post-quantum signature verified
+under a key the verifier vouches for (`pq_key_source` `"resolver"` or `"pinned"`). A
+signature that verified only under the badge's own `pub` is reported as
+`pq_status == "verified"` with `pq_key_source == "inline"`, and is neither: anyone who
+can forge the Ed25519 signature can produce one. A post-quantum
 rejection raises `PQVerificationError`, a `VerificationError` with
 `stage == "pq_signature"` and the same fields.
 
@@ -194,12 +199,26 @@ Things to know:
   badge's own `pub` does not satisfy `pq-required` (`pq_reason == "key-untrusted"`).
   Give the verifier the runtime's key (`pq_key_resolver`, or `--pq-trusted-key-file` on
   the CLI) or pin it (`pq_binding_store`). `pq_trust_inline_pub=True` turns the rule
-  off; it then proves only that *some* ML-DSA key signed the badge.
+  off, but only for signers you have no record of; it then proves only that *some*
+  ML-DSA key signed the badge.
+- **Trust on first use never overrides a signer you know.** With
+  `pq_trust_inline_pub=True`, a key carried in the badge is trusted only for a signer
+  for which your resolver holds no key and your binding store holds no pin. For a
+  signer your resolver knows, an in-badge key that differs from the one you hold is
+  `not-checked` / `key-untrusted` (rejected under `pq-required`) and is never pinned;
+  for a pinned signer it is `binding-mismatch`. `pq_issuer_key_resolver` tells the two
+  cases apart. A resolver you write yourself must raise `PQKeyNotEnrolledError` for a
+  signer it holds keys for when the `kid` is none of them; one that returns `None` cannot
+  be told from a resolver that has never heard of the signer.
 - **The resolver wins, and is per signer.** `pq_key_resolver(issuer, alg, kid)` returns
   the raw public key bytes of a key you trust **for that issuer** (the badge's
   `signed_by`), or `None`. A key trusted for one signer never verifies another signer's
-  badge; `pq_issuer_key_resolver({did: [pub, ...]})` builds such a resolver and rejects a
-  key held for another signer (`key-issuer-mismatch`). The resolver is asked for every
+  badge. `pq_issuer_key_resolver({did: [pub, ...]})` builds such a resolver: it raises
+  `PQKeyIssuerError` for a key held for another signer, which rejects the badge under
+  `auto` too (`key-issuer-mismatch`). A resolver that just returns `None` for that key
+  gets `not-checked` / `key-untrusted` instead: rejected under `pq-required`, accepted on
+  Ed25519 under `auto`. To reject under `auto`, raise `PQKeyIssuerError`, or use
+  `pq_issuer_key_resolver`. The resolver is asked for every
   signature, with or without `pub`, and a `pub` that differs from its answer rejects the
   badge (`key-conflict`). When it returns `None`, the badge's own `pub` is not used in
   its place: the signature is `not-checked` / `key-untrusted`.
@@ -209,7 +228,8 @@ Things to know:
   post-quantum signature verified, for a signer that has no pin yet, after every other
   check has accepted the badge. It pins only a key your resolver vouches for; a key
   that only the badge's own `pub` vouches for is pinned only with
-  `pq_trust_inline_pub=True` (trust on first use). Once a signer is
+  `pq_trust_inline_pub=True`, and only for a signer you have no record of (trust on
+  first use). Once a signer is
   pinned, `auto` is as strict as `pq-required` for it: a badge with the signature
   removed is rejected. Pin while Ed25519 still holds — once it is breakable, a binding
   is only as good as the record of it made before that point.

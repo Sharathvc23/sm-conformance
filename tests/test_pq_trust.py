@@ -259,7 +259,14 @@ def test_a_key_trusted_for_one_signer_never_verifies_another_signers_badge(
 ) -> None:
     """Issuer-aware resolver. Two signers A and B, each with an ML-DSA key the
     verifier trusts for that signer only. B's badge carries a valid ML-DSA
-    signature made with A's key. It must never come out as verified."""
+    signature made with A's key. It must never come out as verified.
+
+    Under ``pq-required`` it is rejected whatever the resolver. Under ``auto`` it
+    is rejected only when the resolver says the key is held for another signer
+    (it raises ``PQKeyIssuerError``, as ``pq_issuer_key_resolver`` does). A plain
+    resolver that returns ``None`` for B gives ``not-checked`` / ``key-untrusted``:
+    accepted on Ed25519 and reported as not verified, the same outcome as if the
+    container had been stripped, which ``auto`` cannot prevent either."""
     import json
 
     from pq_support import trusted_keys
@@ -299,7 +306,16 @@ def test_a_key_trusted_for_one_signer_never_verifies_another_signers_badge(
         b_with_a_key, now=NOW, pq_key_resolver=exact, pq_binding_store=store, pq_pin_new=True
     )
     assert (auto.pq_status, auto.pq_reason) == ("not-checked", "key-untrusted")
+    assert auto.pq_verified is None
     assert "pq_signature" not in auto.gates and store.pins == []
+    # Without pub there is no key at all for B: not checked, key unavailable.
+    no_pub = badge(OTHER_SEED, pq_signer=key_a, include_pq_pub=False)
+    unseen = verify_badge(no_pub, now=NOW, pq_key_resolver=exact)
+    assert (unseen.pq_status, unseen.pq_reason, unseen.pq_verified) == (
+        "not-checked",
+        "key-unavailable",
+        None,
+    )
     # A's own badge, with A's key, is still accepted under the same resolver.
     good = verify_badge(
         badge(pq_signer=key_a), now=NOW, pq_policy="pq-required", pq_key_resolver=by_map

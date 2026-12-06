@@ -394,7 +394,10 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "Let a key that only the badge's own 'pub' vouches for satisfy "
             "--pq-policy pq-required. Trust on first use: it shows that some ML-DSA key "
-            "signed the badge, not that the key belongs to the signer."
+            "signed the badge, not that the key belongs to the signer. It applies only to "
+            "a signer that has no key in --pq-trusted-key-file and no pin in "
+            "--pq-pinned-key-file; for a signer that has one, a key carried in the badge "
+            "is never trusted in its place."
         ),
     )
     args = parser.parse_args(argv)
