@@ -38,13 +38,23 @@ counts only a key the verifier trusts (resolver or pin): a signature that
 verifies under nothing but the badge's own ``pub`` is ``not-checked`` /
 ``key-untrusted`` there, because whoever can forge the Ed25519 signature can put
 a key of their own in ``pub``.
+
+A trusted key is trusted **for one signer**. The resolver is asked
+``(issuer, alg, kid)``, where ``issuer`` is the Ed25519 ``did:key`` that signed
+the badge being verified, and a key it holds for another signer is not a key for
+this one (:func:`pq_issuer_key_resolver`, :class:`PQKeyIssuerError`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+import hashlib
+import inspect
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
+
+import base58
 
 if TYPE_CHECKING:
     from sm_signing import BindingStore, Signer
@@ -79,6 +89,12 @@ PQ_NOT_EVALUATED = "not-evaluated"
 #: badges; every other reason is the hybrid profile's own.
 PQ_SIGNER_MISMATCH = "signer-mismatch"
 
+#: ``pq_reason`` when the key an entry names is one the verifier holds for
+#: **another** signer (the resolver raised :class:`PQKeyIssuerError`). A failure
+#: under ``auto`` as well as ``pq-required``: the verifier knows whose key it is,
+#: and it is not this signer's. Specific to this package, like ``signer-mismatch``.
+PQ_KEY_ISSUER_MISMATCH = "key-issuer-mismatch"
+
 #: ``pq_key_source`` values: where the ML-DSA key behind ``pq_status`` came from.
 #: ``resolver``: the verifier's key resolver returned it. ``pinned``: it is the
 #: key pinned for the signer in the binding store. ``inline``: only the badge's
@@ -88,13 +104,35 @@ PQ_KEY_PINNED = "pinned"
 PQ_KEY_INLINE = "inline"
 PQ_KEY_SOURCES = (PQ_KEY_RESOLVER, PQ_KEY_PINNED, PQ_KEY_INLINE)
 
-#: Looks up a raw ML-DSA public key by ``(alg, kid)`` among the keys the verifier
-#: trusts. It is asked for every container entry, with or without ``pub``, and a
-#: key it returns is the key that is used: it is checked against ``kid``, and an
-#: entry whose ``pub`` is a different key fails (``key-conflict``). Returns
-#: ``None`` when it has no key for that ``kid``. If it raises, or returns
-#: anything else, the badge is rejected (``resolver-error``).
-PQKeyResolver = Callable[[str, str], bytes | None]
+#: ``resolver(issuer, alg, kid)``: the raw ML-DSA public key the verifier trusts
+#: **for that issuer**, or ``None``. ``issuer`` is the Ed25519 ``did:key`` that
+#: signed the badge being verified (its ``signed_by``, in canonical form); ``alg``
+#: and ``kid`` are those of one container entry. A key is trusted only for the
+#: issuer it was registered for: a resolver MUST NOT return a key merely because
+#: it is one of the keys it holds. It is asked for every entry, with or without
+#: ``pub``, and a key it returns is the key that is used: it is checked against
+#: ``kid``, and an entry whose ``pub`` is a different key fails
+#: (``key-conflict``). Returns ``None`` when it has no key for that issuer under
+#: that ``kid``. When it knows the key but holds it for a different issuer it
+#: SHOULD raise :class:`PQKeyIssuerError`, which rejects the badge
+#: (``key-issuer-mismatch``). If it raises anything else, or returns anything
+#: else, the badge is rejected (``resolver-error``).
+#: :func:`pq_issuer_key_resolver` builds one from a map of issuers to keys.
+PQKeyResolver = Callable[[str, str, str], bytes | None]
+
+#: Longest text accepted as an Ed25519 ``did:key`` before it is decoded. The one
+#: valid spelling is 56 characters (``did:key:z6Mk`` and 44 more).
+MAX_DID_KEY_CHARS = 64
+
+#: Longest text accepted as a multibase ML-DSA public key before it is decoded
+#: (ML-DSA-87: 3,544 characters).
+MAX_PUB_CHARS = 4096
+
+#: Most issuers, and most keys per issuer, :func:`pq_issuer_key_resolver` accepts.
+MAX_TRUSTED_ISSUERS = 4096
+MAX_KEYS_PER_ISSUER = 16
+
+_ED25519_MULTICODEC = b"\xed\x01"
 
 _INSTALL_HINT = "install the 'pq' extra: pip install 'sm-conformance[pq]'"
 
@@ -103,6 +141,180 @@ _MISSING: Any = object()
 
 class PQUnavailableError(RuntimeError):
     """A post-quantum operation was requested but the ``pq`` extra is not installed."""
+
+
+class PQKeyIssuerError(LookupError):
+    """Raised by a key resolver: the key named by ``kid`` is one the verifier
+    holds, but for another issuer than the one it was asked about.
+
+    It is not "no key". An entry that names such a key rejects the badge under
+    ``auto`` and ``pq-required`` with reason ``key-issuer-mismatch``: a key
+    trusted for one signer is never accepted, as trusted or as merely "inline",
+    under another signer's Ed25519 identity.
+    """
+
+
+def is_canonical_did_key(did_key: object) -> bool:
+    """Whether ``did_key`` is an Ed25519 ``did:key`` in its one canonical spelling.
+
+    The length is checked before anything is decoded. Never raises.
+    """
+    if not isinstance(did_key, str) or len(did_key) > MAX_DID_KEY_CHARS:
+        return False
+    if not did_key.startswith("did:key:z"):
+        return False
+    try:
+        decoded = base58.b58decode(did_key[len("did:key:z") :])
+    except ValueError:
+        return False
+    if len(decoded) != 34 or not decoded.startswith(_ED25519_MULTICODEC):
+        return False
+    return "did:key:z" + base58.b58encode(decoded).decode("ascii") == did_key
+
+
+def pq_issuer_key_resolver(
+    trusted: Mapping[str, Iterable[str]],
+) -> PQKeyResolver:
+    """A :data:`PQKeyResolver` over ``trusted``: for each issuer, the ML-DSA
+    public keys the verifier trusts **for that issuer**.
+
+    ``trusted`` maps an issuer (the Ed25519 ``did:key`` of a badge's
+    ``signed_by``, canonical form) to its keys, each in the form of a container's
+    ``pub`` member: multibase (base58btc, leading ``z``) of
+    ``multicodec || raw public key``.
+
+    The resolver returns a key only for the issuer it is listed under. Asked for
+    a key that is listed, but only under other issuers, it raises
+    :class:`PQKeyIssuerError`, so the badge is rejected (``key-issuer-mismatch``)
+    under ``auto`` as well as ``pq-required``. Asked for a key it does not hold
+    at all, it returns ``None``.
+
+    Raises ``ValueError`` / ``TypeError`` for a map that is not of this shape (an
+    issuer that is not a canonical Ed25519 ``did:key``, a key that is not a
+    multibase ML-DSA public key, more than :data:`MAX_TRUSTED_ISSUERS` issuers or
+    :data:`MAX_KEYS_PER_ISSUER` keys for one), and :class:`PQUnavailableError`
+    without the ``pq`` extra.
+    """
+    try:
+        from sm_signing import SigningError, multikey_decode
+    except ImportError as exc:
+        raise PQUnavailableError(
+            f"a resolver over ML-DSA public keys needs the hybrid profile "
+            f"implementation; {_INSTALL_HINT}"
+        ) from exc
+    if not isinstance(trusted, Mapping):
+        raise TypeError("trusted keys must be a mapping: issuer did:key -> list of public keys")
+    if len(trusted) > MAX_TRUSTED_ISSUERS:
+        raise ValueError(f"more than {MAX_TRUSTED_ISSUERS} issuers")
+    by_issuer: dict[tuple[str, str, str], bytes] = {}
+    known: set[tuple[str, str]] = set()
+    for issuer, keys in trusted.items():
+        if not is_canonical_did_key(issuer):
+            raise ValueError(f"issuer is not a canonical Ed25519 did:key: {_short(issuer)}")
+        if isinstance(keys, str | bytes) or not isinstance(keys, Iterable):
+            raise TypeError(f"the keys of {issuer} must be a list of multibase public keys")
+        listed = list(keys)
+        if len(listed) > MAX_KEYS_PER_ISSUER:
+            raise ValueError(f"more than {MAX_KEYS_PER_ISSUER} keys for {issuer}")
+        for encoded in listed:
+            if not isinstance(encoded, str) or len(encoded) > MAX_PUB_CHARS:
+                raise ValueError(f"a key of {issuer} is not a multibase ML-DSA public key")
+            try:
+                alg, raw = multikey_decode(encoded, max_len=MAX_PUB_CHARS)
+            except (ValueError, SigningError) as exc:
+                raise ValueError(
+                    f"a key of {issuer} is not a multibase ML-DSA public key: {exc}"
+                ) from exc
+            if not alg.is_post_quantum:
+                raise ValueError(f"a key of {issuer} is an {alg} key, not an ML-DSA public key")
+            kid = "sha256:" + hashlib.sha256(raw).hexdigest()
+            by_issuer[(issuer, str(alg), kid)] = raw
+            known.add((str(alg), kid))
+
+    def resolve(issuer: str, alg: str, kid: str) -> bytes | None:
+        found = by_issuer.get((issuer, str(alg), kid))
+        if found is None and (str(alg), kid) in known:
+            raise PQKeyIssuerError(
+                f"key {kid} is trusted for another issuer, not for {_short(issuer)}"
+            )
+        return found
+
+    return resolve
+
+
+def _short(value: object) -> str:
+    """A short repr for messages: hostile values are not echoed at full length."""
+    text = value if isinstance(value, str) else repr(value)
+    return text if len(text) <= 80 else text[:80] + "..."
+
+
+class DeferredPins:
+    """A binding store that reads ``store`` and holds back what would be pinned.
+
+    A pin may be written only after **every** check of a verification has
+    accepted the object, and a verification that has more checks to make after
+    the post-quantum one (the admission gates of ``verify_badge``) cannot let the
+    signature check write it. It gives the signature check this object instead:
+    :meth:`get` reads the real store, :meth:`pin` only records the request, and
+    :meth:`commit`, called once the object is accepted, writes it. An object that
+    is rejected in between leaves the real store untouched.
+    """
+
+    def __init__(self, store: BindingStore) -> None:
+        self._store = store
+        self._pending: dict[str, Any] = {}
+
+    def get(self, subject: str) -> Any:
+        return self._store.get(subject)
+
+    def pin(self, subject: str, alg: Any, kid: str, *, pub: str | None = None) -> Any:
+        from sm_signing import BindingConflict, PinnedBinding
+
+        held = self._pending.get(subject)
+        if held is not None:
+            if (held.alg, held.kid) == (alg, kid):
+                return held
+            raise BindingConflict(
+                f"{subject} is already being pinned to {held.alg} {held.kid}; refusing {alg} {kid}"
+            )
+        binding = PinnedBinding(subject=subject, alg=alg, kid=kid, first_seen=time.time(), pub=pub)
+        self._pending[subject] = binding
+        return binding
+
+    @property
+    def pending(self) -> bool:
+        """Whether a pin is waiting to be written."""
+        return bool(self._pending)
+
+    def unstage(self, subject: str) -> bool:
+        """Drop the pin held for ``subject``, if any. Returns whether there was one."""
+        return self._pending.pop(subject, None) is not None
+
+    def discard(self) -> None:
+        """Drop every held pin without writing it."""
+        self._pending = {}
+
+    def commit(self) -> str | None:
+        """Write the held pins to the real store. Returns ``None``, or one
+        sentence saying why a pin could not be written: the subject was pinned to
+        another key in the meantime. The caller then rejects the object."""
+        if not self._pending:
+            # Nothing was held: also the only case without the ``pq`` extra.
+            return None
+        from sm_signing import BindingConflict
+
+        pending, self._pending = self._pending, {}
+        for subject, held in pending.items():
+            try:
+                written = self._store.pin(subject, held.alg, held.kid, pub=held.pub)
+            except BindingConflict as exc:
+                return str(exc)
+            if (written.alg, written.kid) != (held.alg, held.kid):
+                return (
+                    f"{subject} is pinned to {written.alg} {written.kid}; "
+                    f"no verified signature is from that key"
+                )
+        return None
 
 
 @dataclass(frozen=True)
@@ -158,8 +370,17 @@ def check_args(
     if pq_pin_new and pq_binding_store is None:
         # It would otherwise look like enrolment that never happens.
         raise ValueError("pq_pin_new needs pq_binding_store: there is nowhere to pin a key")
-    if pq_key_resolver is not None and not callable(pq_key_resolver):
-        raise TypeError("pq_key_resolver must be callable: (alg, kid) -> public key bytes or None")
+    if pq_key_resolver is not None:
+        shape = "pq_key_resolver must be callable: (issuer, alg, kid) -> public key bytes or None"
+        if not callable(pq_key_resolver):
+            raise TypeError(shape)
+        try:
+            inspect.signature(pq_key_resolver).bind("issuer", "alg", "kid")
+        except TypeError as exc:
+            # A resolver written for (alg, kid) cannot say whose key it returns.
+            raise TypeError(f"{shape}; this one cannot be called that way: {exc}") from exc
+        except ValueError:
+            pass  # no introspectable signature (some builtins): it is called as documented
     if pq_binding_store is not None and not (
         callable(getattr(pq_binding_store, "get", None))
         and callable(getattr(pq_binding_store, "pin", None))
@@ -321,11 +542,17 @@ def check(
     Ed25519 signature has already verified.
 
     ``subject`` is the envelope's ``signed_by``: the Ed25519 identity whose key
-    verified the signature. It is what a pin in ``binding_store`` is looked up
-    (and, with ``pin_new``, recorded) under, so with a store it must be the
-    canonical spelling of that ``did:key`` (``subject_is_canonical``); any other
-    spelling is rejected (``invalid-subject``) instead of being treated as a
-    second, unpinned name.
+    verified the signature. It is the ``issuer`` ``resolver`` is asked about, and
+    what a pin in ``binding_store`` is looked up (and, with ``pin_new``, recorded)
+    under. So wherever a key is looked up by name (a store is given, or a
+    resolver is given and there is a container to check) it must be the canonical
+    spelling of that ``did:key`` (``subject_is_canonical``); any other spelling is
+    rejected (``invalid-subject``) instead of being treated as a second name with
+    no keys and no pin.
+
+    ``resolver`` is the verifier's ``(issuer, alg, kid)`` resolver. It is never
+    handed to the profile implementation as it is: a closure over ``subject`` is,
+    so a key can only be found under the signer of this badge.
 
     ``signer`` is what :func:`find_signer` returned for the payload. A badge that
     carries a container must name ``subject`` there; otherwise the container was
@@ -334,9 +561,24 @@ def check(
     be pinned.
 
     ``trust_inline_pub`` lets a key that only the badge's own ``pub`` vouches for
-    satisfy ``pq-required``. ``pin_new`` lets an accepted badge whose every entry
-    verified pin its key for a signer that has no pin yet; verification never
-    writes to the store otherwise.
+    be trusted: it satisfies ``pq-required``, it counts under ``auto`` when a
+    resolver holds no key for the signer, and ``pin_new`` may pin it (trust on
+    first use). Without it:
+
+    * when a ``resolver`` is given and returns nothing for this signer's ``kid``,
+      an entry that verifies only under its own ``pub`` is ``not-checked`` /
+      ``key-untrusted``, under ``auto`` as under ``pq-required``: an unknown key
+      is not an inline key;
+    * ``pin_new`` pins only a key the verifier vouches for (``resolver`` or
+      ``pinned``), never a key only the badge carries. Otherwise whoever holds the
+      Ed25519 key could pin an ML-DSA key of their own and lock the real signer
+      out.
+
+    ``pin_new`` lets an accepted badge whose every entry verified pin its key for
+    a signer that has no pin yet; verification never writes to the store
+    otherwise. A caller that still has checks to make passes a
+    :class:`DeferredPins` as ``binding_store`` and commits it after its last
+    check; given a plain store, the pin is written before this returns.
 
     Never raises for a bad badge, nor for a resolver that raises. An exception
     raised by ``binding_store`` itself propagates: it says the store is
@@ -384,17 +626,79 @@ def check(
             PQ_FAILED,
             PQ_SIGNER_MISMATCH,
             f"a badge that carries post-quantum signatures must name its signer in "
-            f"extensions[{PQ_SIGNER_KEY!r}], and that must equal signed_by ({subject})",
+            f"extensions[{PQ_SIGNER_KEY!r}], and that must equal signed_by ({_short(subject)})",
         )
+    if present and resolver is not None and not subject_is_canonical:
+        # The resolver is asked by name; an alias of the name has no keys.
+        return PQCheck(
+            False,
+            True,
+            PQ_FAILED,
+            "invalid-subject",
+            "a key resolver needs signed_by to be a canonical Ed25519 did:key",
+        )
+    # Pins are always staged, so a pin resting on a key only the badge carries
+    # can be withdrawn before it is written (rule: never pin an inline-only key).
+    # A stage the caller passed in is committed by the caller, after its own
+    # last check; a stage made here is committed below.
+    own_stage: DeferredPins | None = None
+    stage: DeferredPins | None = None
+    if pin_new and binding_store is not None:
+        if isinstance(binding_store, DeferredPins):
+            stage = binding_store
+        else:
+            stage = own_stage = DeferredPins(binding_store)
+    checked = _verify_container(
+        verify_hybrid,
+        present,
+        container,
+        canonical_for,
+        policy=policy,
+        resolver=resolver,
+        store=stage if stage is not None else binding_store,
+        subject=subject,
+        trust_inline_pub=trust_inline_pub,
+        pin_new=pin_new,
+        stage=stage,
+    )
+    if own_stage is None:
+        return checked
+    if not checked.accepted:
+        own_stage.discard()
+        return checked
+    conflict = own_stage.commit()
+    if conflict is None:
+        return checked
+    return PQCheck(False, present, PQ_FAILED, "binding-mismatch", conflict, pin_required=True)
+
+
+def _verify_container(
+    verify_hybrid: Callable[..., Any],
+    present: bool,
+    container: Any,
+    canonical_for: Callable[[dict[str, Any]], bytes],
+    *,
+    policy: str,
+    resolver: PQKeyResolver | None,
+    store: Any,
+    subject: str,
+    trust_inline_pub: bool,
+    pin_new: bool,
+    stage: DeferredPins | None,
+) -> PQCheck:
+    """Run the profile implementation for one badge and apply this package's
+    rules on top of it (issuer mismatch, inline-only keys). Pins, if any, are
+    only staged in ``stage``; nothing is written to the verifier's store here."""
+    refused: dict[tuple[str, str], str] = {}
     try:
         result = verify_hybrid(
             container if present else None,
             canonical_for,
             classical_ok=True,
             policy=policy,
-            resolver=resolver,
-            binding_store=binding_store,
-            subject=subject if binding_store is not None else None,
+            resolver=_for_issuer(resolver, subject, refused),
+            binding_store=store,
+            subject=subject if store is not None else None,
             trust_inline_pub=trust_inline_pub,
             pin_new=pin_new,
         )
@@ -406,7 +710,22 @@ def check(
             "malformed-container",
             "container is nested too deeply to process",
         )
-    return PQCheck(
+    if refused and not result.accepted and str(result.reason) == "resolver-error":
+        # Say what happened: the resolver did not fail, it refused the key.
+        for entry in result.entries:
+            why = refused.get((str(entry.alg), str(entry.kid)))
+            if str(entry.status) == PQ_FAILED and why is not None:
+                return PQCheck(
+                    False,
+                    present,
+                    PQ_FAILED,
+                    PQ_KEY_ISSUER_MISMATCH,
+                    f"rejected under '{policy}': {why}",
+                    pin_required=bool(result.pin_required),
+                )
+            if str(entry.status) == PQ_FAILED:
+                break
+    checked = PQCheck(
         bool(result.accepted),
         present,
         str(result.pq_status),
@@ -415,3 +734,101 @@ def check(
         key_source=None if result.key_source is None else str(result.key_source),
         pin_required=bool(result.pin_required),
     )
+    if trust_inline_pub:
+        return checked
+    return _distrust_inline(
+        checked, result.entries, resolver=resolver, stage=stage, subject=subject
+    )
+
+
+def _distrust_inline(
+    checked: PQCheck,
+    entries: Sequence[Any],
+    *,
+    resolver: PQKeyResolver | None,
+    stage: DeferredPins | None,
+    subject: str,
+) -> PQCheck:
+    """The rule for a key only the badge carries, when the verifier has not
+    opted in to trusting such a key (``trust_inline_pub=False``).
+
+    1. With a resolver, an entry that verified only under its own ``pub`` is not
+       trusted: the resolver was asked and holds no key for this signer's
+       ``kid``. Under ``auto`` the result becomes ``not-checked`` /
+       ``key-untrusted`` unless another entry verified under a trusted key.
+       (Under ``pq-required``, and for a pinned signer, the profile
+       implementation already reports such an entry as ``key-untrusted``.)
+    2. A pin staged on the strength of such an entry is withdrawn: a pin is
+       written only when every entry verified under a key the verifier vouches
+       for.
+    """
+    inline_only = [
+        e
+        for e in entries
+        if str(e.status) == PQ_VERIFIED
+        and e.key_source is not None
+        and str(e.key_source) == PQ_KEY_INLINE
+    ]
+    if not inline_only:
+        return checked
+    if resolver is not None and checked.accepted and checked.status == PQ_VERIFIED:
+        trusted = [
+            e
+            for e in entries
+            if str(e.status) == PQ_VERIFIED
+            and e.key_source is not None
+            and str(e.key_source) != PQ_KEY_INLINE
+        ]
+        if trusted:
+            checked = replace(
+                checked,
+                key_source=str(trusted[0].key_source),
+                detail=f"accepted under 'auto': {trusted[0].detail}",
+            )
+        else:
+            checked = replace(
+                checked,
+                accepted=not checked.pin_required,
+                status=PQ_NOT_CHECKED,
+                reason="key-untrusted",
+                detail=(
+                    "accepted under 'auto': the ML-DSA signature verifies only under the "
+                    "badge's own 'pub', and the key resolver holds no key for this signer "
+                    "and kid, so the post-quantum signature is not trusted"
+                ),
+                key_source=PQ_KEY_INLINE,
+            )
+    if stage is not None and stage.unstage(subject):
+        checked = replace(
+            checked,
+            detail=(
+                f"{checked.detail}; no pin was written: only the badge's own 'pub' vouches "
+                "for its key (pq_trust_inline_pub=True pins it on first use)"
+            ),
+        )
+    return checked
+
+
+def _for_issuer(
+    resolver: PQKeyResolver | None, issuer: str, refused: dict[tuple[str, str], str]
+) -> Callable[[Any, str], bytes | None] | None:
+    """``resolver`` narrowed to one issuer: the ``(alg, kid)`` resolver the
+    profile implementation is given for one badge.
+
+    This closure is the whole of the issuer rule on the verify path. The profile
+    implementation only ever sees keys the verifier's resolver returned for
+    ``issuer``, so no key held for another signer can come out as trusted. A
+    :class:`PQKeyIssuerError` is noted in ``refused`` and raised again: the
+    implementation then fails the entry, and :func:`check` reports why.
+    """
+    if resolver is None:
+        return None
+
+    def resolve(alg: Any, kid: str) -> bytes | None:
+        try:
+            return resolver(issuer, str(alg), kid)
+        except PQKeyIssuerError as exc:
+            refused[(str(alg), kid)] = str(exc) or "the key is trusted for another issuer"
+            raise
+
+    return resolve

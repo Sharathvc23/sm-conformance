@@ -64,6 +64,8 @@ from sm_conformance import (
     counter_sign,
     sign_envelope,
     verify_badge,
+    verify_countersigned,
+    verify_countersigned_signatures,
     verify_envelope,
     verify_signatures,
 )
@@ -111,6 +113,11 @@ def test_resolver_and_store_must_have_the_right_shape() -> None:
         verify_badge(hybrid, now=NOW, pq_key_resolver={"kid": b"key"})  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="pq_binding_store must provide"):
         verify_badge(hybrid, now=NOW, pq_binding_store=object())  # type: ignore[arg-type]
+    # A resolver written for (alg, kid) cannot say whose key it returns. It is
+    # refused up front, also for a badge on which it would never have been called.
+    for envelope in (hybrid, badge()):
+        with pytest.raises(TypeError, match=r"\(issuer, alg, kid\)"):
+            verify_badge(envelope, now=NOW, pq_key_resolver=lambda alg, kid: None)  # type: ignore[arg-type,misc]
     # Checked before the badge is looked at: a bad call never yields a verdict.
     with pytest.raises(TypeError):
         verify_envelope({}, pq_trust_inline_pub="no")  # type: ignore[arg-type]
@@ -170,19 +177,31 @@ def test_pq_required_is_never_more_lenient_than_auto() -> None:
 def test_resolver_is_consulted_even_when_pub_is_present() -> None:
     signer = pq_signer()
     hybrid = badge(pq_signer=signer)
-    asked: list[tuple[str, str]] = []
+    asked: list[tuple[str, str, str]] = []
 
-    def resolver(alg: str, kid: str) -> bytes | None:
-        asked.append((str(alg), kid))
+    def resolver(issuer: str, alg: str, kid: str) -> bytes | None:
+        asked.append((issuer, alg, kid))
         return signer.public_key_bytes()
 
     verdict = verify_badge(hybrid, now=NOW, pq_key_resolver=resolver)
-    assert asked == [("ml-dsa-65", kid_of(signer))]
+    # Asked about this badge's signer, with plain strings.
+    assert asked == [(did_of(RUNTIME_SEED), "ml-dsa-65", kid_of(signer))]
+    assert all(type(part) is str for part in asked[0])
     assert verdict.pq_key_source == "resolver"
-    # A resolver that knows nothing leaves `auto` on the in-badge key, reported as such.
-    assert verify_badge(hybrid, now=NOW, pq_key_resolver=lambda a, k: None).pq_key_source == (
-        "inline"
+    # A resolver that knows nothing: an unknown key is not an inline key. `auto`
+    # accepts on Ed25519 and says the post-quantum signature is not trusted.
+    unknown = verify_badge(hybrid, now=NOW, pq_key_resolver=lambda i, a, k: None)
+    assert (unknown.pq_status, unknown.pq_reason, unknown.pq_key_source) == (
+        "not-checked",
+        "key-untrusted",
+        "inline",
     )
+    assert "pq_signature" not in unknown.gates
+    # Unless the caller explicitly trusts the in-badge key.
+    tofu = verify_badge(
+        hybrid, now=NOW, pq_key_resolver=lambda i, a, k: None, pq_trust_inline_pub=True
+    )
+    assert (tofu.pq_status, tofu.pq_key_source) == ("verified", "inline")
 
 
 def test_resolver_disagreeing_with_pub_is_a_conflict() -> None:
@@ -218,12 +237,12 @@ def test_resolver_disagreeing_with_pub_is_a_conflict() -> None:
 def test_resolver_returning_the_wrong_type_rejects(answer: Any) -> None:
     hybrid = badge(pq_signer=pq_signer())
     for policy in ("auto", "pq-required"):
-        err = _rejected(hybrid, pq_policy=policy, pq_key_resolver=lambda a, k: answer)
+        err = _rejected(hybrid, pq_policy=policy, pq_key_resolver=lambda i, a, k: answer)
         assert (err.pq_status, err.pq_reason) == ("failed", "resolver-error")
 
 
 def test_resolver_that_raises_rejects_instead_of_raising() -> None:
-    def resolver(alg: str, kid: str) -> bytes | None:
+    def resolver(issuer: str, alg: str, kid: str) -> bytes | None:
         raise RuntimeError("key service is down")
 
     for envelope in (
@@ -233,6 +252,71 @@ def test_resolver_that_raises_rejects_instead_of_raising() -> None:
         for policy in ("auto", "pq-required"):
             err = _rejected(envelope, pq_policy=policy, pq_key_resolver=resolver)
             assert err.pq_reason == "resolver-error"  # a failed lookup is not "no key"
+
+
+def test_a_key_trusted_for_one_signer_never_verifies_another_signers_badge(
+    tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Issuer-aware resolver. Two signers A and B, each with an ML-DSA key the
+    verifier trusts for that signer only. B's badge carries a valid ML-DSA
+    signature made with A's key. It must never come out as verified."""
+    import json
+
+    from pq_support import trusted_keys
+
+    from sm_conformance import pq_issuer_key_resolver
+    from sm_conformance.cli import main as cli_main
+
+    key_a, key_b = pq_signer(), pq_signer()
+    b_with_a_key = badge(OTHER_SEED, pq_signer=key_a)
+    a_did, b_did = did_of(RUNTIME_SEED), did_of(OTHER_SEED)
+
+    # The package's resolver knows whose key it is: rejected under both policies.
+    by_map = pq_issuer_key_resolver(trusted_keys((RUNTIME_SEED, key_a), (OTHER_SEED, key_b)))
+    for policy in ("auto", "pq-required"):
+        err = _rejected(b_with_a_key, pq_policy=policy, pq_key_resolver=by_map)
+        assert (err.pq_status, err.pq_reason) == ("failed", "key-issuer-mismatch")
+        # The same through the counter-signed path: the policy reaches the inner badge.
+        wrapped = counter_sign(b_with_a_key, LAB_SEED, COMPLETED)
+        err = _rejected(wrapped, pq_policy=policy, pq_key_resolver=by_map)
+        assert err.pq_reason == "key-issuer-mismatch"
+
+    # A resolver that answers with the issuer's own key whatever the kid: the
+    # entry names another key, so it fails under both policies.
+    own = {a_did: key_a.public_key_bytes(), b_did: key_b.public_key_bytes()}
+    for policy in ("auto", "pq-required"):
+        err = _rejected(b_with_a_key, pq_policy=policy, pq_key_resolver=lambda i, a, k: own.get(i))
+        assert (err.pq_status, err.pq_reason) == ("failed", "kid-mismatch")
+
+    # An exact (issuer, alg, kid) resolver: A's key is unknown for B. Never
+    # verified; pq-required rejects, auto accepts on Ed25519 and says so.
+    exact = resolver_for(key_a, issuer=RUNTIME_SEED)
+    assert _rejected(b_with_a_key, pq_policy="pq-required", pq_key_resolver=exact).pq_reason == (
+        "key-untrusted"
+    )
+    store = RecordingStore()
+    auto = verify_badge(
+        b_with_a_key, now=NOW, pq_key_resolver=exact, pq_binding_store=store, pq_pin_new=True
+    )
+    assert (auto.pq_status, auto.pq_reason) == ("not-checked", "key-untrusted")
+    assert "pq_signature" not in auto.gates and store.pins == []
+    # A's own badge, with A's key, is still accepted under the same resolver.
+    good = verify_badge(
+        badge(pq_signer=key_a), now=NOW, pq_policy="pq-required", pq_key_resolver=by_map
+    )
+    assert good.pq_key_source == "resolver"
+
+    # The CLI gets the same rule from its key file.
+    badge_path = tmp_path / "b.json"
+    badge_path.write_text(json.dumps(b_with_a_key))
+    keys_path = tmp_path / "keys.json"
+    keys_path.write_text(json.dumps(trusted_keys((RUNTIME_SEED, key_a), (OTHER_SEED, key_b))))
+    for policy in ("auto", "pq-required"):
+        code = cli_main(
+            [str(badge_path), "--pq-policy", policy, "--pq-trusted-key-file", str(keys_path)]
+        )
+        assert code == 1
+        assert "trusted for another issuer" in capsys.readouterr().err
 
 
 # --- binding store --------------------------------------------------------------
@@ -342,21 +426,31 @@ def test_pin_new_pins_only_what_fully_verified() -> None:
     broken["payload"]["passed"] = 45
     assert attempt(broken) is None
     assert attempt(badge(pq_signer=signer), pq_policy="pq-required") is None
+    # Accepted, every entry verified, but only the badge's own pub vouches for the key.
+    assert attempt(badge(pq_signer=signer)) is None
 
-    # Pinned: accepted and every entry verified.
-    pinned = attempt(badge(pq_signer=signer))
-    assert (pinned.subject, pinned.kid, pinned.pub) == (subject, kid_of(signer), pub_of(signer))
-    vouched = attempt(
-        badge(pq_signer=signer), pq_policy="pq-required", pq_key_resolver=resolver_for(signer)
-    )
-    assert vouched.kid == kid_of(signer)
+    # Pinned: accepted, every entry verified, under a key the verifier vouches for ...
+    for policy in ("auto", "pq-required"):
+        vouched = attempt(
+            badge(pq_signer=signer), pq_policy=policy, pq_key_resolver=resolver_for(signer)
+        )
+        assert (vouched.subject, vouched.kid) == (subject, kid_of(signer))
+    # ... or under the in-badge key when the caller explicitly trusts it on first use.
+    tofu = attempt(badge(pq_signer=signer), pq_trust_inline_pub=True)
+    assert (tofu.subject, tofu.kid, tofu.pub) == (subject, kid_of(signer), pub_of(signer))
 
 
 def test_pin_new_then_the_pin_binds() -> None:
     signer = pq_signer()
     store = new_store()
-    first = verify_badge(badge(pq_signer=signer), now=NOW, pq_binding_store=store, pq_pin_new=True)
-    assert first.pq_status == "verified"
+    first = verify_badge(
+        badge(pq_signer=signer),
+        now=NOW,
+        pq_binding_store=store,
+        pq_pin_new=True,
+        pq_key_resolver=resolver_for(signer),
+    )
+    assert (first.pq_status, first.pq_key_source) == ("verified", "resolver")
     assert store.get(did_of(RUNTIME_SEED)).kid == kid_of(signer)
     # From now on: the same key verifies as pinned, another key or none is rejected.
     again = verify_badge(badge(pq_signer=signer), now=NOW, pq_binding_store=store, pq_pin_new=True)
@@ -369,23 +463,271 @@ def test_pin_new_then_the_pin_binds() -> None:
     assert store.get(did_of(RUNTIME_SEED)).kid == kid_of(signer)
 
 
-def test_pin_records_the_key_binding_before_the_run_result_is_gated() -> None:
-    """Documented order (SPEC.md §16.7): a pin is about whose key it is, and is
-    written when the signatures verify. A later gate refusing the run does not
-    undo it."""
+def test_an_inline_only_key_is_never_pinned_without_explicit_trust() -> None:
+    """Never pin an inline-only key. The attacker holds the runtime's Ed25519 key
+    and puts an ML-DSA key of their own in ``pub``. If ``pq_pin_new`` pinned it,
+    the real signer would be locked out from then on."""
+    legit = pq_signer()
+    forged, attacker = _forged_with_own_key()
+    subject = did_of(RUNTIME_SEED)
+    store = RecordingStore()
+
+    # 1. Forged badge + `auto` + pq_pin_new: accepted on Ed25519, nothing pinned,
+    #    and the verdict says so. The same holds with a resolver that does not
+    #    know the attacker's key: then the signature is not even trusted.
+    forged_verdict = verify_badge(forged, now=NOW, pq_binding_store=store, pq_pin_new=True)
+    assert (forged_verdict.pq_status, forged_verdict.pq_key_source) == ("verified", "inline")
+    assert "no pin was written" in forged_verdict.pq_detail
+    unknown = verify_badge(
+        forged,
+        now=NOW,
+        pq_binding_store=store,
+        pq_pin_new=True,
+        pq_key_resolver=resolver_for(legit),
+    )
+    assert (unknown.pq_status, unknown.pq_reason) == ("not-checked", "key-untrusted")
+    for function in (verify_signatures, verify_envelope):
+        function(forged, pq_binding_store=store, pq_pin_new=True)
+    assert verify_countersigned(
+        counter_sign(forged, LAB_SEED, COMPLETED), pq_binding_store=store, pq_pin_new=True
+    )
+    assert store.pins == [] and store.inner.get(subject) is None
+
+    # 2. The genuine badge is still accepted afterwards, and its key is pinned
+    #    once a resolver vouches for it.
+    genuine = badge(pq_signer=legit)
+    verdict = verify_badge(
+        genuine,
+        now=NOW,
+        pq_binding_store=store,
+        pq_pin_new=True,
+        pq_key_resolver=resolver_for(legit),
+    )
+    assert (verdict.pq_status, verdict.pq_key_source) == ("verified", "resolver")
+    assert store.inner.get(subject).kid == kid_of(legit)
+    # From then on the attacker's key is refused even under `auto`.
+    assert _rejected(forged, pq_binding_store=store).pq_reason == "binding-mismatch"
+
+    # 3. With pq_trust_inline_pub=True the in-badge key IS pinned: trust on first use.
+    tofu_store = RecordingStore()
+    tofu = verify_badge(
+        forged, now=NOW, pq_binding_store=tofu_store, pq_pin_new=True, pq_trust_inline_pub=True
+    )
+    assert (tofu.pq_status, tofu.pq_key_source) == ("verified", "inline")
+    assert tofu_store.inner.get(subject).kid == kid_of(attacker)
+
+    # 4. A resolver that returns nothing is not "no resolver": no pin, and
+    #    pq-required rejects, unless the caller opts in.
+    none_store = RecordingStore()
+    nothing = verify_badge(
+        badge(pq_signer=legit),
+        now=NOW,
+        pq_binding_store=none_store,
+        pq_pin_new=True,
+        pq_key_resolver=lambda i, a, k: None,
+    )
+    assert (nothing.pq_status, nothing.pq_reason) == ("not-checked", "key-untrusted")
+    assert none_store.pins == []
+    err = _rejected(
+        badge(pq_signer=legit), pq_policy="pq-required", pq_key_resolver=lambda i, a, k: None
+    )
+    assert err.pq_reason == "key-untrusted"
+
+
+def _gate_rejections(signer: Any) -> list[tuple[str, dict[str, Any], dict[str, Any], str]]:
+    """``(name, envelope, verify_badge options, message)``: a hybrid badge whose
+    two signatures verify, refused by ONE gate that comes after the signature
+    check. Every gate of ``verify_badge`` is here."""
+    good = badge(pq_signer=signer)
+    listed = badge(pq_signer=signer, skipped_vectors=["v-7"])
+    lab = counter_sign(good, LAB_SEED, COMPLETED, method="verified")
+    late = counter_sign(good, LAB_SEED, "2027-06-01T00:00:00+00:00")
+    forward = forge(good, lambda e: e.update(signed_at="2027-06-01T00:00:00+00:00"))
+    return [
+        ("pass-gate", badge(pq_signer=signer, passed=43, failed=3), {}, "non-passing run"),
+        ("suite-digest", good, {"expected_suite_digest": "sha256:" + "b" * 64}, "suite_digest"),
+        (
+            "require-total",
+            badge(pq_signer=signer, total_vectors=None),
+            {"require_total_vectors": True},
+            "total_vectors",
+        ),
+        ("accounting", badge(pq_signer=signer, total_vectors=99), {}, "accounting mismatch"),
+        ("expected-total", good, {"expected_total_vectors": 48}, "total_vectors mismatch"),
+        ("require-skip-ids", good, {"require_skip_ids": True}, "enumerate skipped_vectors"),
+        ("max-skipped", good, {"max_skipped": 0}, "too many skipped"),
+        ("forbid-skip", listed, {"forbid_skip": ["v-7"]}, "required vectors were skipped"),
+        ("build", good, {"expected_build": "b-1"}, "build mismatch"),
+        ("code-digest", good, {"expected_code_digest": "sha256:" + "c" * 64}, "code_digest"),
+        ("stale", good, {"max_age_days": 0.5}, "stale badge"),
+        (
+            "forward-dated",
+            badge(pq_signer=signer, completed_at="2027-06-01T00:00:00+00:00"),
+            {},
+            "in the future",
+        ),
+        ("signed-at-forward-dated", forward, {}, "signed_at is"),
+        ("countersigned-at-forward-dated", late, {}, "countersigned_at is"),
+        ("require-countersigned", good, {"require_countersigned": True}, "counter-signed badge"),
+        ("require-method", lab, {"require_method": "lab-rerun"}, "below the required"),
+        ("trusted-signer", lab, {"trusted_signers": [did_of(OTHER_SEED)]}, "trusted-signer set"),
+    ]
+
+
+def test_a_badge_refused_by_any_gate_leaves_no_pin() -> None:
+    """Pin last (SPEC.md §16.7). ``pq_pin_new`` writes only after every check of
+    ``verify_badge`` has accepted the badge: here both signatures verify, every
+    entry verified and the signer has no pin, so the signature check alone would
+    pin. One later gate refuses the badge, and the store must stay untouched."""
     signer = pq_signer()
+    cases = _gate_rejections(signer)
+    assert len(cases) == 17
+    for name, envelope, options, message in cases:
+        store = RecordingStore()
+        with pytest.raises(VerificationError, match=message) as caught:
+            verify_badge(
+                envelope,
+                now=NOW,
+                pq_binding_store=store,
+                pq_pin_new=True,
+                pq_key_resolver=resolver_for(signer),
+                **options,
+            )
+        assert not isinstance(caught.value, PQVerificationError), name
+        assert store.pins == [], name
+        assert store.inner.get(did_of(RUNTIME_SEED)) is None, name
+        # The same badge under options that accept it does pin: the case really
+        # was one gate away from a pin.
+        if not options:
+            continue
+        accepted = RecordingStore()
+        verify_badge(
+            envelope,
+            now=NOW,
+            pq_binding_store=accepted,
+            pq_pin_new=True,
+            pq_key_resolver=resolver_for(signer),
+        )
+        assert accepted.pins == [did_of(RUNTIME_SEED)], name
+
+
+def test_the_pin_is_written_after_the_last_gate() -> None:
+    """The order itself: the store's ``pin`` runs when nothing is left to check."""
+    signer = pq_signer()
+    events: list[str] = []
+
+    class Ordered(RecordingStore):
+        def pin(self, subject: str, alg: Any, kid: str, *, pub: str | None = None) -> Any:
+            events.append("pin")
+            return super().pin(subject, alg, kid, pub=pub)
+
+    class Signers(list):  # type: ignore[type-arg]
+        """``trusted_signers``, the last gate: reading it is recorded."""
+
+        def __iter__(self) -> Any:
+            events.append("last-gate")
+            return super().__iter__()
+
+    wrapped = counter_sign(badge(pq_signer=signer), LAB_SEED, COMPLETED)
+    store = Ordered()
+    verdict = verify_badge(
+        wrapped,
+        now=NOW,
+        pq_binding_store=store,
+        pq_pin_new=True,
+        pq_key_resolver=resolver_for(signer),
+        trusted_signers=Signers([did_of(LAB_SEED)]),
+    )
+    assert events == ["last-gate", "pin"]
+    assert verdict.gates[-1] == "trusted_signer"
+    assert store.inner.get(did_of(RUNTIME_SEED)).kid == kid_of(signer)
+
+
+def test_a_pin_lost_to_a_concurrent_verification_rejects_the_badge() -> None:
+    """Between the signature check and the end of the gates another verification
+    pins a different key for the signer. The pin cannot be written, and a badge
+    whose pin could not be written is not accepted."""
+    signer, rival = pq_signer(), pq_signer()
     store = new_store()
-    failing = badge(pq_signer=signer, passed=43, failed=3)
-    with pytest.raises(VerificationError, match="non-passing run"):
-        verify_badge(failing, now=NOW, pq_binding_store=store, pq_pin_new=True)
-    assert store.get(did_of(RUNTIME_SEED)).kid == kid_of(signer)
+
+    class Racing(list):  # type: ignore[type-arg]
+        def __iter__(self) -> Any:
+            pin(store, RUNTIME_SEED, rival)
+            return super().__iter__()
+
+    err = _rejected(
+        badge(pq_signer=signer),
+        pq_binding_store=store,
+        pq_pin_new=True,
+        pq_key_resolver=resolver_for(signer),
+        forbid_skip=Racing(["x"]),
+    )
+    assert (err.pq_status, err.pq_reason, err.pq_pin_required) == (
+        "failed",
+        "binding-mismatch",
+        True,
+    )
+    assert store.get(did_of(RUNTIME_SEED)).kid == kid_of(rival)
+
+
+def test_signature_only_functions_pin_as_their_last_act() -> None:
+    """``verify_signatures`` / ``verify_envelope`` / ``verify_countersigned`` do
+    not gate the run result; the post-quantum check is their last check, and
+    nothing they reject is pinned."""
+    signer = pq_signer()
+    good = badge(pq_signer=signer)
+    wrapped = counter_sign(good, LAB_SEED, COMPLETED)
+    bad_lab = copy.deepcopy(wrapped)
+    bad_lab["countersigned_at"] = "not a timestamp"
+    for function, envelope in (
+        (verify_signatures, forge(good, flip_pq_signature)),
+        (verify_envelope, forge(good, lambda e: e["payload"].update(runtime="Not Valid"))),
+        (verify_countersigned, bad_lab),
+        (
+            verify_countersigned_signatures,
+            counter_sign(forge(good, flip_pq_signature), LAB_SEED, COMPLETED),
+        ),
+    ):
+        store = RecordingStore()
+        with pytest.raises((VerificationError, CountersignError)):
+            function(
+                envelope,
+                pq_binding_store=store,
+                pq_pin_new=True,
+                pq_key_resolver=resolver_for(signer),
+            )
+        assert store.pins == [], function.__name__
+    for function, envelope in (
+        (verify_signatures, good),
+        (verify_envelope, good),
+        (verify_countersigned, wrapped),
+        (verify_countersigned_signatures, wrapped),
+    ):
+        store = RecordingStore()
+        function(
+            envelope,
+            pq_binding_store=store,
+            pq_pin_new=True,
+            pq_key_resolver=resolver_for(signer),
+        )
+        assert store.pins == [did_of(RUNTIME_SEED)], function.__name__
+        # Without a key the verifier vouches for, the same call pins nothing.
+        inline_only = RecordingStore()
+        function(envelope, pq_binding_store=inline_only, pq_pin_new=True)
+        assert inline_only.pins == [], function.__name__
 
 
 def test_countersigned_badge_is_pinned_under_the_inner_signer() -> None:
     signer = pq_signer()
     wrapped = counter_sign(badge(pq_signer=signer), LAB_SEED, COMPLETED)
     store = RecordingStore()
-    verify_badge(wrapped, now=NOW, pq_binding_store=store, pq_pin_new=True)
+    verify_badge(
+        wrapped,
+        now=NOW,
+        pq_binding_store=store,
+        pq_pin_new=True,
+        pq_key_resolver=resolver_for(signer),
+    )
     assert store.pins == [did_of(RUNTIME_SEED)]
     assert store.inner.get(did_of(LAB_SEED)) is None
     # Nothing is read or pinned when the counter-signature is broken.
@@ -489,7 +831,7 @@ def test_oversized_or_malformed_container_is_rejected(envelope_factory: Any) -> 
     # Still an ordinary badge to a verifier that ignores the container.
     assert verify_badge(envelope, now=NOW, pq_policy="classical").pq_present is True
     for policy in ("auto", "pq-required"):
-        err = _rejected(envelope, pq_policy=policy, pq_key_resolver=lambda a, k: None)
+        err = _rejected(envelope, pq_policy=policy, pq_key_resolver=lambda i, a, k: None)
         assert err.pq_status == "failed"
         assert err.pq_reason in ("malformed-container", "bad-signature", "kid-mismatch")
 

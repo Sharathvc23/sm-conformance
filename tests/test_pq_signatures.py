@@ -50,6 +50,7 @@ from pq_support import (
     pub_of,
     require_pq,
     resolver_for,
+    trusted_keys,
 )
 
 from sm_conformance import (
@@ -293,7 +294,7 @@ def test_wrong_key_for_kid_is_rejected() -> None:
         assert _rejected(forged, pq_policy=policy).pq_reason == "kid-mismatch"
     # A resolver that hands out a key which is not the one `kid` names.
     hybrid = badge(pq_signer=signer, include_pq_pub=False)
-    err = _rejected(hybrid, pq_key_resolver=lambda alg, kid: other.public_key_bytes())
+    err = _rejected(hybrid, pq_key_resolver=lambda issuer, alg, kid: other.public_key_bytes())
     assert err.pq_reason == "kid-mismatch"
 
 
@@ -381,10 +382,10 @@ def test_hybrid_payload_under_another_envelope_is_rejected() -> None:
 def test_pq_check_never_runs_on_a_badge_that_failed_classically() -> None:
     signer = pq_signer()
     hybrid = badge(pq_signer=signer)
-    calls: list[str] = []
+    calls: list[tuple[str, str]] = []
 
-    def resolver(alg: str, kid: str) -> bytes | None:
-        calls.append(kid)
+    def resolver(issuer: str, alg: str, kid: str) -> bytes | None:
+        calls.append((issuer, kid))
         return signer.public_key_bytes()
 
     broken = copy.deepcopy(hybrid)
@@ -396,7 +397,8 @@ def test_pq_check_never_runs_on_a_badge_that_failed_classically() -> None:
         verify_badge(bad_shape, now=NOW, pq_policy="pq-required", pq_key_resolver=resolver)
     assert calls == []
     verify_badge(hybrid, now=NOW, pq_policy="pq-required", pq_key_resolver=resolver)
-    assert calls == [kid_of(signer)]
+    # Asked once, about the signer of this badge and nobody else.
+    assert calls == [(did_of(RUNTIME_SEED), kid_of(signer))]
 
 
 def test_gates_after_the_signatures_still_apply_to_a_hybrid_badge() -> None:
@@ -550,32 +552,54 @@ def test_cli_reports_the_post_quantum_status(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     signer = pq_signer()
+    signed_by = did_of(RUNTIME_SEED)
     hybrid = _write(tmp_path, badge(pq_signer=signer))
-    key_file = _write(tmp_path, pub_of(signer) + "\n", "runtime.pub")
+    key_file = _write(tmp_path, trusted_keys((RUNTIME_SEED, signer)), "trusted-keys.json")
 
+    # Verified, but under the key the badge itself carries: said on the first line.
     assert cli_main([hybrid]) == 0
     out = capsys.readouterr().out
-    assert "post-quantum signature: VERIFIED" in out and "key_source=inline" in out
+    assert out.splitlines()[0].startswith("OK (post-quantum signature verified only under")
+    assert "NOT under a key this verifier trusts" in out.splitlines()[0]
+    assert "post-quantum signature: VERIFIED, key NOT trusted" in out and "key_source=inline" in out
     assert "gates=signature,pq_signature," in out
 
     assert cli_main([hybrid, "--pq-policy", "pq-required"]) == 1
     assert "FAIL: pq_signature:" in capsys.readouterr().err
 
+    # Verified under a key trusted for this signer: the one unqualified OK.
     assert cli_main([hybrid, "--pq-policy", "pq-required", "--pq-trusted-key-file", key_file]) == 0
-    assert "key_source=resolver" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert out.splitlines()[0] == f"OK: signed by {signed_by}"
+    assert (
+        "    post-quantum signature: VERIFIED (status=verified reason=verified "
+        "policy=pq-required key_source=resolver)"
+    ) in out.splitlines()
     assert cli_main([hybrid, "--pq-policy", "pq-required", "--pq-trust-inline-pub"]) == 0
-    capsys.readouterr()
+    assert "key NOT trusted" in capsys.readouterr().out
 
+    # Present and not looked at: never a bare OK.
     assert cli_main([hybrid, "--pq-policy", "classical"]) == 0
-    assert "NOT VERIFIED (status=not-checked reason=policy-classical)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert out.splitlines()[0] == (
+        "OK (Ed25519 signature only; post-quantum signature present, NOT checked: "
+        f"policy-classical under policy classical): signed by {signed_by}"
+    )
+    assert (
+        "    post-quantum signature: present, NOT checked "
+        "(status=not-checked reason=policy-classical policy=classical)"
+    ) in out.splitlines()
 
     no_pub = _write(tmp_path, badge(pq_signer=signer, include_pq_pub=False), "no-pub.json")
     assert cli_main([no_pub]) == 0
     out = capsys.readouterr().out
-    assert "post-quantum signature: NOT VERIFIED" in out and "key-unavailable" in out
+    assert "post-quantum signature present, NOT checked: key-unavailable" in out.splitlines()[0]
+    assert "post-quantum signature: present, NOT checked" in out and "key-unavailable" in out
     assert "pq_signature" not in out.split("gates=")[1].splitlines()[0]
     assert cli_main([no_pub, "--pq-trusted-key-file", key_file]) == 0
-    assert "post-quantum signature: VERIFIED" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert out.splitlines()[0] == f"OK: signed by {signed_by}"
+    assert "post-quantum signature: VERIFIED (" in out
 
     forged = _write(tmp_path, forge(badge(pq_signer=signer), flip_pq_signature), "forged.json")
     assert cli_main([forged]) == 1
@@ -585,9 +609,9 @@ def test_cli_reports_the_post_quantum_status(
     capsys.readouterr()
 
 
-def test_cli_output_for_a_plain_badge_is_unchanged(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_cli_output_for_a_plain_badge(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A badge without a container: the lines 0.4.0 printed, unchanged, and one
+    more that states the post-quantum status (there is none)."""
     plain = badge()
     assert cli_main([_write(tmp_path, plain)]) == 0
     out = capsys.readouterr().out
@@ -596,6 +620,7 @@ def test_cli_output_for_a_plain_badge_is_unchanged(
         "    runtime=sm-test versions=['0.3'] passed=46 failed=0",
         "    suite_digest=sha256:" + "a" * 64,
         "    gates=signature,accounting,future_skew,pass",
+        "    post-quantum signature: none (status=not-checked reason=no-container policy=auto)",
     ]
     assert cli_main([_write(tmp_path, plain), "--pq-policy", "pq-required"]) == 1
     assert "no post-quantum container" in capsys.readouterr().err
@@ -604,15 +629,32 @@ def test_cli_output_for_a_plain_badge_is_unchanged(
 def test_cli_trusted_key_file_errors(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     from sm_signing import SigAlg, multikey_encode
 
-    hybrid = _write(tmp_path, badge(pq_signer=pq_signer()))
-    assert cli_main([hybrid, "--pq-trusted-key-file", str(tmp_path / "missing.pub")]) == 2
+    signer = pq_signer()
+    signed_by = did_of(RUNTIME_SEED)
+    hybrid = _write(tmp_path, badge(pq_signer=signer))
+
+    def refused(content: Any, expect: str, name: str = "keys.json") -> None:
+        assert cli_main([hybrid, "--pq-trusted-key-file", _write(tmp_path, content, name)]) == 2
+        captured = capsys.readouterr()
+        assert expect in captured.err and captured.out == ""
+
+    assert cli_main([hybrid, "--pq-trusted-key-file", str(tmp_path / "missing.json")]) == 2
     assert "file not found" in capsys.readouterr().err
-    garbage = _write(tmp_path, "not a key", "garbage.pub")
-    assert cli_main([hybrid, "--pq-trusted-key-file", garbage]) == 2
-    assert "not a multibase ML-DSA public key" in capsys.readouterr().err
-    classical = _write(tmp_path, multikey_encode(SigAlg.ED25519, bytes(range(32))), "ed.pub")
-    assert cli_main([hybrid, "--pq-trusted-key-file", classical]) == 2
-    assert "not an ML-DSA public key" in capsys.readouterr().err
+    refused("not a key", "is not a JSON file")
+    # A bare key, the format before keys were per signer: trusted for nobody.
+    refused(pub_of(signer) + "\n", "is not a JSON file")
+    refused([pub_of(signer)], "a key without a signer is trusted for nobody")
+    refused({"did:web:signer.example": [pub_of(signer)]}, "not a canonical Ed25519 did:key")
+    refused({signed_by + "#key-1": [pub_of(signer)]}, "not a canonical Ed25519 did:key")
+    refused({signed_by: pub_of(signer)}, "must be a list of multibase public keys")
+    refused({signed_by: ["zzzz"]}, "not a multibase ML-DSA public key")
+    refused({signed_by: [12]}, "not a multibase ML-DSA public key")
+    refused({signed_by: ["z" + "1" * 5000]}, "not a multibase ML-DSA public key")
+    refused(
+        {signed_by: [multikey_encode(SigAlg.ED25519, bytes(range(32)))]},
+        "not an ML-DSA public key",
+    )
+    refused({signed_by: [pub_of(signer)] * 17}, "more than 16 keys")
     with pytest.raises(SystemExit):
         cli_main([hybrid, "--pq-policy", "strict"])
     capsys.readouterr()

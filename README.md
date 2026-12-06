@@ -156,12 +156,16 @@ verdict.pq_key_source                        # "inline": only the badge vouches 
 
 verify_badge(badge, pq_policy="classical")   # ignore it: what an older verifier does
 
-# Require it. The verifier must already trust the runtime's ML-DSA key: here, a
-# resolver over keys it holds. The key a badge carries in "pub" is not enough.
-kid = badge["payload"]["extensions"]["stellarminds.ai.hybrid_signatures"]["signatures"][0]["kid"]
-trusted = {kid: pq.public_key_bytes()}
-verdict = verify_badge(badge, pq_policy="pq-required",
-                       pq_key_resolver=lambda alg, kid: trusted.get(kid))
+# Require it. The verifier must already trust the runtime's ML-DSA key, for this
+# runtime's did:key: here, a resolver over keys it holds per signer. The key a badge
+# carries in "pub" is not enough, and a key trusted for another signer never counts.
+from sm_conformance import pq_issuer_key_resolver
+from sm_signing import multikey_encode
+
+resolver = pq_issuer_key_resolver(
+    {badge["signed_by"]: [multikey_encode(SigAlg.ML_DSA_65, pq.public_key_bytes())]}
+)
+verdict = verify_badge(badge, pq_policy="pq-required", pq_key_resolver=resolver)
 verdict.pq_key_source                        # "resolver"
 
 verify_badge(badge, pq_policy="pq-required")  # raises PQVerificationError: key-untrusted
@@ -191,13 +195,21 @@ Things to know:
   Give the verifier the runtime's key (`pq_key_resolver`, or `--pq-trusted-key-file` on
   the CLI) or pin it (`pq_binding_store`). `pq_trust_inline_pub=True` turns the rule
   off; it then proves only that *some* ML-DSA key signed the badge.
-- **The resolver wins.** `pq_key_resolver(alg, kid)` returns the raw public key bytes of
-  a key you trust, or `None`. It is asked for every signature, with or without `pub`,
-  and a `pub` that differs from its answer rejects the badge (`key-conflict`).
+- **The resolver wins, and is per signer.** `pq_key_resolver(issuer, alg, kid)` returns
+  the raw public key bytes of a key you trust **for that issuer** (the badge's
+  `signed_by`), or `None`. A key trusted for one signer never verifies another signer's
+  badge; `pq_issuer_key_resolver({did: [pub, ...]})` builds such a resolver and rejects a
+  key held for another signer (`key-issuer-mismatch`). The resolver is asked for every
+  signature, with or without `pub`, and a `pub` that differs from its answer rejects the
+  badge (`key-conflict`). When it returns `None`, the badge's own `pub` is not used in
+  its place: the signature is `not-checked` / `key-untrusted`.
 - **Pinning is explicit.** `pq_binding_store` (any object with `get` and `pin`, such as
   `sm_signing.InMemoryBindingStore`) holds one pinned ML-DSA key per `signed_by`.
   Verifying only reads it; `pq_pin_new=True` pins the key of a badge whose every
-  post-quantum signature verified, for a signer that has no pin yet. Once a signer is
+  post-quantum signature verified, for a signer that has no pin yet, after every other
+  check has accepted the badge. It pins only a key your resolver vouches for; a key
+  that only the badge's own `pub` vouches for is pinned only with
+  `pq_trust_inline_pub=True` (trust on first use). Once a signer is
   pinned, `auto` is as strict as `pq-required` for it: a badge with the signature
   removed is rejected. Pin while Ed25519 still holds — once it is breakable, a binding
   is only as good as the record of it made before that point.
@@ -216,7 +228,7 @@ self-declaring its expected verification outcome. They are deterministic
 (regenerate with `python -m sm_conformance._badge_vector_gen`). The keys are
 fixed test seeds, not production signers.
 
-`tests/fixtures/pq/` holds twelve hybrid vectors (SPEC §16.10): every one is a valid
+`tests/fixtures/pq/` holds thirteen hybrid vectors (SPEC §16.10): every one is a valid
 badge to a verifier that ignores the post-quantum signature, and each states what a
 verifier that checks it concludes under `auto` and `pq-required`. They are stored, not
 regenerated — ML-DSA signing is randomized.

@@ -20,6 +20,12 @@ policy, for a verifier that has no key of its own; ``pq_variants`` restate it fo
 a verifier whose resolver holds ``pq_public_keys``, whose binding store holds
 ``pq_pinned_keys``, or that set ``pq_trust_inline_pub``.
 
+``pq_public_keys`` maps a signer (the Ed25519 ``did:key`` of ``signed_by``) to
+the ML-DSA public keys the verifier trusts **for that signer**:
+``{"<did:key>": ["<multibase public key>", ...]}``. It is the argument of
+``sm_conformance.pq_issuer_key_resolver`` and the content of a
+``--pq-trusted-key-file``. A key listed under one signer is not a key for another.
+
 Each output file has this shape::
 
     {
@@ -158,8 +164,9 @@ def _both(expectation: dict[str, Any]) -> dict[str, Any]:
     return {"auto": expectation, "pq-required": copy.deepcopy(expectation)}
 
 
-def _keys(*signers: Any) -> dict[str, str]:
-    return {_kid(s): _pub(s) for s in signers}
+def _keys(issuer_seed: bytes, *signers: Any) -> dict[str, list[str]]:
+    """``pq_public_keys``: the keys of ``signers``, trusted for one issuer only."""
+    return {_did(issuer_seed): [_pub(s) for s in signers]}
 
 
 def _pin(subject_seed: bytes, signer: Any) -> dict[str, Any]:
@@ -258,6 +265,18 @@ def build_12() -> dict[str, Any]:
     )
 
 
+def build_13() -> dict[str, Any]:
+    # A complete, well-formed hybrid badge of the OTHER runtime (its Ed25519 key,
+    # its did:key named in the signed payload) whose ML-DSA signature is made with
+    # the first runtime's ML-DSA key.
+    return sign_envelope(
+        _base_payload(),
+        OTHER_RUNTIME_SEED,
+        FIXED_SIGNED_AT,
+        pq_signer=_signer(PQ_RUNTIME_SEED),
+    )
+
+
 # --- the statements about them ----------------------------------------------
 
 
@@ -268,13 +287,21 @@ def _vectors() -> list[dict[str, Any]]:
     keys_forger = {**keys_all, "pq_other": _b64(PQ_OTHER_SEED)}
     verified = _expect(PASS, "verified", "verified", "inline")
     untrusted = _expect(PQ_FAIL, "not-checked", "key-untrusted", "inline")
+    # A resolver was asked and holds no key for this signer's kid: an unknown key
+    # is not an inline key, so 'auto' accepts on Ed25519 and says it is untrusted.
+    unknown_key = {
+        "auto": _expect(PASS, "not-checked", "key-untrusted", "inline"),
+        "pq-required": copy.deepcopy(untrusted),
+    }
     by_resolver = _both(_expect(PASS, "verified", "verified", "resolver"))
     by_pin = _both(_expect(PASS, "verified", "verified", "pinned", pin_required=True))
     signer_mismatch = _both(_expect(PQ_FAIL, "failed", "signer-mismatch"))
     trusted_key = {
-        "description": "The verifier's key resolver holds the runtime's ML-DSA key.",
-        "pq_public_keys": _keys(runtime),
+        "description": "The verifier's key resolver holds the runtime's ML-DSA key, "
+        "registered for the runtime's did:key (signed_by).",
+        "pq_public_keys": _keys(RUNTIME_SEED, runtime),
     }
+    issuer_mismatch = _both(_expect(PQ_FAIL, "failed", "key-issuer-mismatch"))
     pinned_key = {
         "description": "The verifier's binding store holds the runtime's ML-DSA key as "
         "the pin for signed_by.",
@@ -427,7 +454,7 @@ def _vectors() -> list[dict[str, Any]]:
             "pq_variants": {
                 "trusted-key": {
                     **trusted_key,
-                    "expected_pq": {"auto": verified, "pq-required": untrusted},
+                    "expected_pq": unknown_key,
                 },
                 "pinned-key": {
                     **pinned_key,
@@ -482,12 +509,75 @@ def _vectors() -> list[dict[str, Any]]:
             "pq_variants": {
                 "trusted-key": {**trusted_key, "expected_pq": by_resolver},
                 "both-keys-trusted": {
-                    "description": "The verifier's key resolver holds both ML-DSA keys.",
-                    "pq_public_keys": _keys(runtime, runtime_87),
+                    "description": "The verifier's key resolver holds both ML-DSA keys "
+                    "for the runtime.",
+                    "pq_public_keys": _keys(RUNTIME_SEED, runtime, runtime_87),
                     "expected_pq": by_resolver,
                 },
             },
             "private_keys": {**keys_all, "pq_runtime_87": _b64(PQ_RUNTIME_87_SEED)},
+        },
+        {
+            "id": "pq-13-key-of-another-signer",
+            "description": "Two signers, each with an ML-DSA key of its own. This is a "
+            "well-formed hybrid badge of the second signer (its Ed25519 signature, its "
+            "did:key in the signed payload) whose ML-DSA signature was made with the "
+            "FIRST signer's ML-DSA key. A trusted key is trusted for one signer: a "
+            "verifier that holds that key for the first signer rejects this badge under "
+            "'auto' and 'pq-required' (key-issuer-mismatch), and never reports the key as "
+            "trusted. A verifier with no key of its own cannot tell: 'auto' verifies under "
+            "the badge's own key (inline) and 'pq-required' rejects.",
+            "spec_ref": "SPEC.md §16.4, §16.6, §16.7",
+            "build": build_13,
+            "expected_pq": {"auto": verified, "pq-required": untrusted},
+            "pq_variants": {
+                "each-signer-has-its-key": {
+                    "description": "The verifier's key resolver holds one ML-DSA key per "
+                    "signer: the first signer's key for the first signer, another key for "
+                    "this badge's signer. The key that signed is the first signer's.",
+                    "pq_public_keys": {
+                        **_keys(RUNTIME_SEED, runtime),
+                        **_keys(OTHER_RUNTIME_SEED, other),
+                    },
+                    "expected_pq": issuer_mismatch,
+                },
+                "key-trusted-for-the-other-signer-only": {
+                    "description": "The verifier's key resolver holds the key that signed, "
+                    "but for the first signer; it holds no key for this badge's signer.",
+                    "pq_public_keys": _keys(RUNTIME_SEED, runtime),
+                    "expected_pq": issuer_mismatch,
+                },
+                "key-trusted-for-this-signer": {
+                    "description": "The verifier registered the same ML-DSA key for this "
+                    "badge's signer as well: then it is this signer's key.",
+                    "pq_public_keys": {
+                        **_keys(RUNTIME_SEED, runtime),
+                        **_keys(OTHER_RUNTIME_SEED, runtime),
+                    },
+                    "expected_pq": by_resolver,
+                },
+                "own-key-only": {
+                    "description": "The verifier's key resolver holds only this signer's "
+                    "own ML-DSA key and has never seen the key that signed: it is an "
+                    "unknown key: 'auto' accepts on Ed25519 and reports the post-quantum "
+                    "signature as not checked (key-untrusted), as in pq-09.",
+                    "pq_public_keys": _keys(OTHER_RUNTIME_SEED, other),
+                    "expected_pq": unknown_key,
+                },
+                "pinned-own-key": {
+                    "description": "The verifier's binding store holds this signer's own "
+                    "ML-DSA key as the pin for signed_by.",
+                    "pq_pinned_keys": _pin(OTHER_RUNTIME_SEED, other),
+                    "expected_pq": _both(
+                        _expect(PQ_FAIL, "failed", "binding-mismatch", pin_required=True)
+                    ),
+                },
+            },
+            "private_keys": {
+                "other_runtime": _b64(OTHER_RUNTIME_SEED),
+                "pq_runtime": _b64(PQ_RUNTIME_SEED),
+                "pq_other": _b64(PQ_OTHER_SEED),
+            },
         },
     ]
 

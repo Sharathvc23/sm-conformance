@@ -17,7 +17,9 @@ A badge MAY also carry post-quantum (ML-DSA) signatures next to the Ed25519 one
 (SPEC.md §16): ``build_badge(..., pq_signer=...)`` adds them, ``verify_badge(...,
 pq_policy=...)`` says what a verifier requires of them. Both need the optional
 ``pq`` extra (``pip install 'sm-conformance[pq]'``); without it this package
-imports and behaves as before.
+imports and behaves as before. A trusted ML-DSA key is trusted for one signer:
+``pq_key_resolver`` is called as ``(issuer, alg, kid)``, and
+``pq_issuer_key_resolver`` builds one from a map of signers to keys.
 """
 
 from __future__ import annotations
@@ -65,9 +67,11 @@ from sm_conformance.pq import (
     PQ_PROFILE,
     PQ_SIGNER_KEY,
     PQ_STATUSES,
+    PQKeyIssuerError,
     PQKeyResolver,
     PQUnavailableError,
     pq_available,
+    pq_issuer_key_resolver,
 )
 from sm_conformance.verify import (
     DEFAULT_MAX_FUTURE_SKEW_S,
@@ -122,11 +126,13 @@ __all__ = [
     "PQ_SIGNER_KEY",
     "PQ_STATUSES",
     "CountersignPQError",
+    "PQKeyIssuerError",
     "PQKeyResolver",
     "PQUnavailableError",
     "PQVerificationError",
     "SignatureReport",
     "pq_available",
+    "pq_issuer_key_resolver",
     "pq_signing_input",
     "verify_countersigned_signatures",
     "verify_signatures",

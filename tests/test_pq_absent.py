@@ -281,10 +281,14 @@ def test_argument_errors_do_not_depend_on_the_extra(no_pq: None) -> None:
 def test_cli_without_the_extra(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], no_pq: None
 ) -> None:
+    vector = load_vector(PQ_VECTOR_PATHS[0])
+    signed_by = vector["envelope"]["signed_by"]
     path = tmp_path / "badge.json"
-    path.write_text(json.dumps(load_vector(PQ_VECTOR_PATHS[0])["envelope"]), encoding="utf-8")
-    key = tmp_path / "key.pub"
-    key.write_text("z6Mk", encoding="utf-8")
+    path.write_text(json.dumps(vector["envelope"]), encoding="utf-8")
+    key = tmp_path / "trusted-keys.json"
+    key.write_text(json.dumps(vector["pq_variants"]["trusted-key"]["pq_public_keys"]))
+    pins = tmp_path / "pins.json"
+    pins.write_text(json.dumps(vector["pq_variants"]["pinned-key"]["pq_pinned_keys"]))
 
     assert cli_main([str(path), "--pq-policy", "pq-required"]) == 1
     assert "FAIL: pq_signature:" in capsys.readouterr().err
@@ -292,21 +296,43 @@ def test_cli_without_the_extra(
     assert cli_main([str(path), "--pq-trusted-key-file", str(key)]) == 2
     assert "sm-conformance[pq]" in capsys.readouterr().err
 
+    # Accepted on the Ed25519 signature, and the first line says exactly that.
     assert cli_main([str(path)]) == 0
     out = capsys.readouterr().out
-    assert "post-quantum signature: NOT VERIFIED" in out
+    assert out.splitlines()[0] == (
+        "OK (Ed25519 signature only; post-quantum signature present, NOT checked: "
+        f"backend-unavailable under policy auto): signed by {signed_by}"
+    )
+    assert "post-quantum signature: present, NOT checked" in out
     assert "reason=backend-unavailable" in out and "pq_signature" not in out
+    assert "VERIFIED" not in out
+
+    # A pin is a commitment this verifier cannot check without the extra: it
+    # rejects, under `auto` too, instead of printing an OK.
+    assert cli_main([str(path), "--pq-pinned-key-file", str(pins)]) == 1
+    captured = capsys.readouterr()
+    assert "has a pinned post-quantum key" in captured.err and captured.out == ""
 
 
 def test_lookups_never_raise_on_a_payload_of_the_wrong_shape() -> None:
-    from sm_conformance.badge import _is_canonical_did_key
+    _is_canonical_did_key = pq_module.is_canonical_did_key
 
     for junk in (None, "payload", 7, [], {"extensions": None}, {"extensions": ["x"]}):
         assert pq_module.find_container(junk) == (False, None)
         assert pq_module.find_signer(junk) != did_of(RUNTIME_SEED)
     assert pq_module.find_container({"extensions": {PQ_EXTENSION_KEY: None}}) == (True, None)
     assert _is_canonical_did_key(did_of(RUNTIME_SEED)) is True
-    for alias in (None, 7, "", "did:web:example.com", did_of(RUNTIME_SEED) + "#key-1"):
+    for alias in (
+        None,
+        7,
+        "",
+        "did:web:example.com",
+        did_of(RUNTIME_SEED) + "#key-1",
+        did_of(RUNTIME_SEED) + " ",
+        did_of(RUNTIME_SEED).upper(),
+        "did:key:z" + "1" * 100_000,  # refused by its length, before any decoding
+        "did:key:z\u00e9",
+    ):
         assert _is_canonical_did_key(alias) is False
     with pytest.raises(ValueError, match="has no"):
         pq_signing_input(cast(Any, "not an envelope"))

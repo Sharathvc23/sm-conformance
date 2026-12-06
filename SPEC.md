@@ -463,13 +463,23 @@ fails them. Then, as step (5a), for a badge that carries the container:
 
 **Where the key comes from**, for each entry, in this order:
 
-1. **The verifier's key resolver**: a lookup by `(alg, kid)` into keys the verifier
-   trusts. When a verifier has one it **MUST** consult it for every entry, with or
-   without `pub`. A key it returns is the key that is used; if the entry also carries a
-   `pub` that decodes to a different key, the entry fails (`key-conflict`). An in-badge
-   `pub` **MUST NOT** override the resolver.
+1. **The verifier's key resolver**: a lookup by `(issuer, alg, kid)`, where `issuer` is
+   the `signed_by` of the badge being verified, into the keys the verifier trusts **for
+   that signer**. A key is trusted only for the signer it was registered for: a key held
+   for one signer **MUST NOT** verify a badge of another. When a verifier knows the key
+   but holds it for another signer, the entry fails (`key-issuer-mismatch`) under `auto`
+   and `pq-required`. When a verifier has a resolver it **MUST** consult it for every
+   entry, with or without `pub`. A key it returns is the key that is used; if the entry
+   also carries a `pub` that decodes to a different key, the entry fails
+   (`key-conflict`). An in-badge `pub` **MUST NOT** override the resolver.
 2. Otherwise **the entry's own `pub`**; or, if the entry has none and names the key
    pinned for the signer (§16.7), the key recorded in that pin.
+
+**An unknown key is not an inline key.** When the verifier has a resolver and it returns
+nothing for the signer's `kid`, an entry that verifies under its own `pub` is reported
+`not-checked` / `key-untrusted` under `auto` as under `pq-required`: the verifier was
+asked and does not know the key. Only a verifier that opted in to in-badge keys
+(`pq_trust_inline_pub`) counts it.
 
 The verifier reports the source of the key (§16.6): `resolver`; `pinned`, when it is the
 key pinned for the signer; or `inline`, when only the badge's own `pub` vouches for it.
@@ -484,9 +494,9 @@ error, not a default.
   signature, a `kid` that does not match the key, a malformed container, an unknown
   `alg` or a signer mismatch rejects the badge. If an entry cannot be checked, the badge
   is accepted on its Ed25519 signature and the result **MUST** say the post-quantum
-  signature was not verified. A key that comes from `pub` alone counts here and is
-  reported as `inline`. For a signer that has a pinned key, `auto` is as strict as
-  `pq-required` (§16.7).
+  signature was not verified. A key that comes from `pub` alone counts here, for a
+  verifier without a resolver, and is reported as `inline`. For a signer that has a
+  pinned key, `auto` is as strict as `pq-required` (§16.7).
 - `pq-required` — a container **MUST** be present, no entry may fail, and at least one
   entry **MUST** verify **under a key the verifier trusts**: one its resolver returned,
   or the one pinned for the signer. Everything else rejects: a missing container, a
@@ -546,16 +556,17 @@ only when `pq_status` is `verified`.
 | `policy-classical` | not-checked | policy `classical` ignored the container |
 | `no-container` | not-checked | the payload carries no container |
 | `key-unavailable` | not-checked | no key: none resolved, no `pub`, none recorded in a pin |
-| `key-untrusted` | not-checked | the signature verifies, but only under the badge's own `pub`, and the policy needs a trusted key |
+| `key-untrusted` | not-checked | the signature verifies, but only under the badge's own `pub`, and the policy needs a trusted key or the resolver holds no key for the signer's `kid` |
 | `backend-unavailable` | not-checked | the checks could not be made (§16.5) |
 | `signer-mismatch` | failed | the signed payload does not name `signed_by` as its signer |
 | `malformed-container` | failed | not a well-formed container, or outside the limits of §16.9 |
 | `unknown-alg` | failed | an entry names an algorithm outside the set of §16.2 |
 | `kid-mismatch` | failed | `kid` is not the SHA-256 of the key supplied for it |
 | `key-conflict` | failed | the entry's `pub` is not the key the resolver returned for its `kid` |
+| `key-issuer-mismatch` | failed | the resolver holds the entry's key, but for another signer than `signed_by` |
 | `bad-signature` | failed | the signature does not verify over the signing input |
 | `binding-mismatch` | failed | the verified key is not the one pinned for the signer |
-| `invalid-subject` | failed | a binding store was supplied and `signed_by` is not a usable Ed25519 `did:key` |
+| `invalid-subject` | failed | a binding store or a key resolver was supplied and `signed_by` is not the canonical spelling of an Ed25519 `did:key` |
 | `resolver-error` | failed | the key resolver raised, or returned something other than key bytes or nothing |
 | `canonicalizer-error` | failed | the canonical bytes could not be produced |
 
@@ -578,11 +589,22 @@ does not consult the store.
 
 **Verification does not pin.** A verifier reads the store; it **MUST NOT** write to it
 unless explicitly asked (`pq_pin_new`). When asked, it pins only for a signer that has
-no pin, only when the badge is accepted by step (5a) and **every** entry verified, and
-then the key of the strongest suite present. Under `pq-required` that is a key the
-resolver vouches for, unless in-badge keys were also opted in to. A pin records whose
-key it is, so it is written when the signatures verify; a later gate of §9 refusing the
-run result does not undo it.
+no pin, only when **every** entry verified, and then the key of the strongest suite
+present.
+
+**Pin last.** A pin is written only after **every** check of the verification has
+accepted the badge: both signatures, step (5a) and, for `verify_badge`, every gate of §9
+and §12.2. A badge rejected at any stage leaves the store as it was. If another
+verification pinned a different key for the signer in the meantime, the badge is
+rejected (`binding-mismatch`).
+
+**Never pin an in-badge key.** A pin is written only for a key the verifier vouches for:
+one its resolver returned, or one already pinned. A key that only the badge's own `pub`
+vouches for is pinned only when the verifier also opted in to in-badge keys
+(`pq_trust_inline_pub`); that is trust on first use. Otherwise whoever can forge the
+Ed25519 signature could pin an ML-DSA key of their own and lock the real signer out.
+The badge is still accepted or rejected as without `pq_pin_new`; its report says that no
+pin was written.
 
 **Limitation.** Once Ed25519 is breakable, a binding is only as good as the record of it
 made **before** that point. An attacker who can forge Ed25519 signatures can produce a
@@ -643,7 +665,7 @@ accepted badge under `auto` is not evidence that anything post-quantum was check
 the claim true. The gates of §9 and the trust ladder of §11 apply unchanged.
 
 ### 16.10 Test vectors
-`tests/fixtures/pq/` holds twelve hybrid vectors. Every one has a valid Ed25519
+`tests/fixtures/pq/` holds thirteen hybrid vectors. Every one has a valid Ed25519
 signature and a passing-run payload, so a verifier that does not implement this section
 accepts all of them (`expected_outcome`). `expected_pq` states, per policy, the verdict
 and report of a §16 verifier that has no key of its own; `pq_variants` restate it for a
@@ -652,8 +674,8 @@ that set `pq_trust_inline_pub`. `pq_signing_input_sha256` is the SHA-256 of the 
 input of §16.3. They cover: a hybrid badge with and without `pub`; a tampered ML-DSA
 signature; a `kid` that does not match; an unknown `alg`; a malformed container; a
 removed container; a payload re-enveloped under another signer; an attacker's key in
-`pub`; a `pub` that conflicts with the trusted key; a counter-signed hybrid badge; and a
-badge with two suites. The vectors are stored, not regenerated: ML-DSA signing is
+`pub`; a `pub` that conflicts with the trusted key; a counter-signed hybrid badge; a
+badge with two suites; and a badge of one signer signed with the ML-DSA key of another. The vectors are stored, not regenerated: ML-DSA signing is
 randomized. `tests/compat/released_verifier.py` runs them through a released verifier.
 
 ### 16.11 Reference implementation
@@ -669,4 +691,11 @@ only when a container has to be made or checked.
   `pq_binding_store`, `pq_trust_inline_pub` (`False`) and `pq_pin_new` (`False`).
   `BadgeVerdict` and `SignatureReport` carry the fields of §16.6; a rejection raises
   `PQVerificationError`, a `VerificationError` whose `stage` is `pq_signature`.
-- CLI: `--pq-policy`, `--pq-trusted-key-file`, `--pq-trust-inline-pub`.
+  `pq_key_resolver` is called as `(issuer, alg, kid)`; `pq_issuer_key_resolver` builds
+  one from a map of signers to their keys, and raises `PQKeyIssuerError` for a key held
+  for another signer.
+- CLI: `--pq-policy`, `--pq-trusted-key-file` (a JSON object mapping each signer's
+  `did:key` to its multibase ML-DSA keys), `--pq-pinned-key-file` (read only; the CLI
+  never pins) and `--pq-trust-inline-pub`. Every run prints the post-quantum status; a
+  signature that is present and not checked, or verified only under the badge's own key,
+  is never reported with a bare `OK`.

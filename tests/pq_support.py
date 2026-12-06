@@ -28,6 +28,7 @@ from sm_conformance import (
     build_badge,
     canonical_json,
     derive_did_key,
+    pq_issuer_key_resolver,
 )
 
 REQUIRE_PQ_ENV = "SM_CONFORMANCE_REQUIRE_PQ"
@@ -159,14 +160,30 @@ def flip_pq_signature(envelope: dict[str, Any]) -> None:
     target["sig"] = base64.b64encode(bytes(sig)).decode("ascii")
 
 
-def resolver_for(*signers: Any) -> Callable[[str, str], bytes | None]:
-    """A key resolver that knows the public keys of ``signers`` by ``kid``."""
-    keys = {kid_of(s): s.public_key_bytes() for s in signers}
+def resolver_for(
+    *signers: Any, issuer: str | bytes = RUNTIME_SEED
+) -> Callable[[str, str, str], bytes | None]:
+    """A key resolver that trusts the public keys of ``signers`` for ONE issuer:
+    ``issuer`` (a ``did:key``, or the Ed25519 seed of one; default: the signer of
+    :func:`badge`). Written by hand, without the package's own helper: an exact
+    ``(issuer, alg, kid)`` lookup that answers ``None`` for anything else."""
+    did = issuer if isinstance(issuer, str) else did_of(issuer)
+    keys = {(did, str(s.alg), kid_of(s)): s.public_key_bytes() for s in signers}
 
-    def resolve(alg: str, kid: str) -> bytes | None:
-        return keys.get(kid)
+    def resolve(issuer: str, alg: str, kid: str) -> bytes | None:
+        return keys.get((issuer, alg, kid))
 
     return resolve
+
+
+def trusted_keys(*pairs: tuple[bytes, Any]) -> dict[str, list[str]]:
+    """``{issuer did:key: [multibase public key, ...]}`` for ``(seed, signer)``
+    pairs: the argument of ``pq_issuer_key_resolver`` and the content of a
+    ``--pq-trusted-key-file``."""
+    out: dict[str, list[str]] = {}
+    for seed, signer in pairs:
+        out.setdefault(did_of(seed), []).append(pub_of(signer))
+    return out
 
 
 def new_store() -> Any:
@@ -218,19 +235,13 @@ def vector_cases() -> list[Any]:
     ]
 
 
-def vector_resolver(config: dict[str, Any]) -> Callable[[str, str], bytes | None] | None:
-    """The key resolver a vector configuration prescribes (``pq_public_keys``)."""
+def vector_resolver(config: dict[str, Any]) -> Callable[[str, str, str], bytes | None] | None:
+    """The key resolver a vector configuration prescribes: ``pq_public_keys`` maps
+    each signer's ``did:key`` to the ML-DSA keys trusted for that signer."""
     published = config.get("pq_public_keys")
     if not published:
         return None
-    from sm_signing import multikey_decode
-
-    keys = {kid: multikey_decode(encoded)[1] for kid, encoded in published.items()}
-
-    def resolve(alg: str, kid: str) -> bytes | None:
-        return keys.get(kid)
-
-    return resolve
+    return pq_issuer_key_resolver(published)
 
 
 def vector_store(config: dict[str, Any]) -> Any:

@@ -16,7 +16,7 @@ built. Normative text: SPEC §16.
   ‖ the canonical payload without any `sig`; Ed25519 then signs the payload as always.
 - **Existing verifiers are unaffected.** They see two more extension keys, which SPEC
   §5.2 already tells them to preserve and not fail on. Checked against the real wheels:
-  0.3.1, 0.3.2 and 0.4.0 accept all twelve stored hybrid vectors
+  0.3.1, 0.3.2 and 0.4.0 accept all thirteen stored hybrid vectors
   (`tests/compat/released_verifier.py`). Issuers do not need to wait for verifiers.
 - **Issue.** `build_badge(..., pq_signer=, include_pq_pub=True)` and
   `sign_envelope(..., pq_signer=, include_pq_pub=True)`.
@@ -27,18 +27,26 @@ built. Normative text: SPEC §16.
   checked must verify; one that cannot leaves the badge accepted on Ed25519 and reported
   `not-checked`. `pq-required`: one must verify under a key the verifier trusts (its
   resolver, or the pin for the signer) — a key that only the badge's own `pub` vouches
-  for does not count; missing container, key or extra all reject. The resolver is always
-  consulted and wins over `pub`; verification never pins unless `pq_pin_new=True`; a pin
-  makes `auto` as strict as `pq-required` for that signer; container sizes, counts and
-  depth are bounded.
+  for does not count; missing container, key or extra all reject. The resolver is called
+  as `(issuer, alg, kid)` and trusts a key for one signer only: a key held for another
+  signer rejects the badge (`key-issuer-mismatch`), and the new `pq_issuer_key_resolver`
+  builds such a resolver from a map of signers to keys. The resolver is always consulted
+  and wins over `pub`; when it returns nothing the badge's own `pub` is not used instead
+  (`key-untrusted`). Verification never pins unless `pq_pin_new=True`, then only after
+  every check has accepted the badge, and only a key the verifier vouches for (an
+  in-badge key needs `pq_trust_inline_pub=True` as well). A pin makes `auto` as strict
+  as `pq-required` for that signer; container sizes, counts and depth are bounded.
 - **Reporting.** `BadgeVerdict` (and the new `SignatureReport`) gain `classical_ok`,
   `pq_present`, `pq_status`, `pq_reason`, `pq_detail`, `pq_key_source`,
   `pq_pin_required` and `pq_verified`; `"pq_signature"` is in `gates` only when a
   post-quantum signature verified. A post-quantum rejection raises the new
   `PQVerificationError` (a `VerificationError`, `stage == "pq_signature"`); from
   `verify_countersigned` it is a `CountersignPQError`, which is also a `CountersignError`.
-- **CLI.** `--pq-policy`, `--pq-trusted-key-file`, `--pq-trust-inline-pub`. Output for a
-  badge without a container is unchanged.
+- **CLI.** `--pq-policy`, `--pq-trusted-key-file` (signer `did:key` to its keys),
+  `--pq-pinned-key-file` (read only), `--pq-trust-inline-pub`. Every run prints the
+  post-quantum status, and a signature that was present but not checked is never
+  reported with a bare `OK`. Output for a badge without a container is unchanged
+  except for that status line.
 - **Optional dependency.** New extra `pq = ["sm-signing[pq]>=0.3.1"]`; core dependencies
   are unchanged. Without it the package imports and behaves as before: a container is
   `not-checked` / `backend-unavailable` under `auto` and rejected under `pq-required`,
@@ -46,7 +54,7 @@ built. Normative text: SPEC §16.
 - **Counter-signature.** The policy governs the inner badge. The lab's counter-signature
   stays Ed25519 only: the counter-signed payload has no extension point and existing
   verifiers reject any new member there (SPEC §16.8).
-- **Vectors.** `tests/fixtures/pq/` — twelve stored hybrid vectors (ML-DSA signing is
+- **Vectors.** `tests/fixtures/pq/` — thirteen stored hybrid vectors (ML-DSA signing is
   randomized) with per-policy expectations; generator `sm_conformance._pq_badge_vector_gen`.
 - **Hardening.** A payload nested deeper than the interpreter can walk is now a
   `VerificationError` on the verify path; it used to escape as `RecursionError`.

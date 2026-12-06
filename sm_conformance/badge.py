@@ -70,6 +70,15 @@ if TYPE_CHECKING:
 
 ED25519_MULTICODEC_PREFIX = b"\xed\x01"
 
+#: Longest text accepted as an Ed25519 ``did:key`` (``signed_by``,
+#: ``countersigned_by``) before it is decoded. The one valid spelling is 56
+#: characters, so nothing that verified before is affected.
+MAX_DID_KEY_CHARS = _pq.MAX_DID_KEY_CHARS
+
+#: Longest text accepted as a base64 Ed25519 signature (``signature``,
+#: ``countersignature``) before it is decoded: 64 bytes are 88 characters.
+MAX_SIGNATURE_CHARS = 88
+
 # RFC 8785 §3.1 serializes numbers as IEEE 754 doubles, so an integer is only
 # canonical when it is exactly representable as one: |n| <= 2^53 - 1 (ECMAScript's
 # Number.MAX_SAFE_INTEGER). Beyond that, two conformant JCS implementations may
@@ -179,7 +188,18 @@ def derive_did_key(pubkey32: bytes) -> str:
 
 
 def parse_did_key(did_key: str) -> bytes:
-    """Inverse of derive_did_key — returns the 32-byte public key."""
+    """Inverse of derive_did_key — returns the 32-byte public key.
+
+    Raises ``ValueError`` for anything else, a value that is not a string
+    included. The length is checked before the text is decoded
+    (:data:`MAX_DID_KEY_CHARS`).
+    """
+    if not isinstance(did_key, str):
+        raise ValueError(f"not a did:key: expected a string, got {type(did_key).__name__}")
+    if len(did_key) > MAX_DID_KEY_CHARS:
+        raise ValueError(
+            f"not an Ed25519 did:key: {len(did_key)} characters, the limit is {MAX_DID_KEY_CHARS}"
+        )
     if not did_key.startswith("did:key:z"):
         raise ValueError(f"not a did:key: {did_key!r}")
     multibase = did_key[len("did:key:z") :]
@@ -564,8 +584,33 @@ class SignatureReport:
         return None
 
 
+def _decode_signature(value: object, field: str) -> bytes:
+    """The bytes of a base64 Ed25519 signature member, or :class:`VerificationError`.
+
+    The value comes from the badge: its type and its length
+    (:data:`MAX_SIGNATURE_CHARS`) are checked before anything is decoded.
+    """
+    if not isinstance(value, str):
+        raise VerificationError(f"{field} is not valid base64: expected a string")
+    if len(value) > MAX_SIGNATURE_CHARS:
+        raise VerificationError(
+            f"{field} is not valid base64: {len(value)} characters, "
+            f"the limit is {MAX_SIGNATURE_CHARS}"
+        )
+    try:
+        return base64.b64decode(value, validate=True)
+    except ValueError as exc:
+        raise VerificationError(f"{field} is not valid base64: {exc}") from exc
+
+
 def _verify_classical(envelope: dict[str, Any]) -> dict[str, Any]:
-    """SPEC.md §9 steps (1)–(5): Ed25519 signature, then schema. Returns the payload."""
+    """SPEC.md §9 steps (1)–(5): Ed25519 signature, then schema. Returns the payload.
+
+    Everything in ``envelope`` is the sender's. Whatever its shape, types, sizes
+    or depth, the outcome is the payload or a :class:`VerificationError`.
+    """
+    if not isinstance(envelope, dict):
+        raise VerificationError("envelope must be an object")
     for field in ("payload", "signed_by", "signed_at", "signature"):
         if field not in envelope:
             raise VerificationError(f"envelope missing required field: {field}")
@@ -576,10 +621,7 @@ def _verify_classical(envelope: dict[str, Any]) -> dict[str, Any]:
         pubkey = parse_did_key(envelope["signed_by"])
     except ValueError as exc:
         raise VerificationError(f"invalid signed_by: {exc}") from exc
-    try:
-        sig = base64.b64decode(envelope["signature"], validate=True)
-    except Exception as exc:
-        raise VerificationError(f"signature is not valid base64: {exc}") from exc
+    sig = _decode_signature(envelope["signature"], "signature")
     try:
         canonical = canonical_json(payload)
     except CanonicalizationError as exc:
@@ -588,10 +630,9 @@ def _verify_classical(envelope: dict[str, Any]) -> dict[str, Any]:
         # A payload nested beyond what the interpreter can walk is hostile input;
         # it is a rejection, not a crash of the verifier.
         raise VerificationError("payload is not canonicalizable: nested too deeply") from exc
-    pub = Ed25519PublicKey.from_public_bytes(pubkey)
     try:
-        pub.verify(sig, canonical)
-    except InvalidSignature as exc:
+        Ed25519PublicKey.from_public_bytes(pubkey).verify(sig, canonical)
+    except (InvalidSignature, ValueError) as exc:
         raise VerificationError("signature verification failed") from exc
     # Authenticate the bytes first (above), then enforce that the signed structure
     # is well-formed — schema constraints are load-bearing on the verify path, not
@@ -600,17 +641,9 @@ def _verify_classical(envelope: dict[str, Any]) -> dict[str, Any]:
         _ENVELOPE_VALIDATOR.validate(envelope)
     except ValidationError as exc:
         raise VerificationError(f"envelope failed schema validation: {exc.message}") from exc
+    except RecursionError as exc:
+        raise VerificationError("envelope failed schema validation: nested too deeply") from exc
     return payload
-
-
-def _is_canonical_did_key(did_key: object) -> bool:
-    """Whether ``did_key`` is an Ed25519 ``did:key`` in its one canonical spelling."""
-    if not isinstance(did_key, str):
-        return False
-    try:
-        return derive_did_key(parse_did_key(did_key)) == did_key
-    except ValueError:
-        return False
 
 
 def _check_pq(
@@ -639,7 +672,7 @@ def _check_pq(
         binding_store=pq_binding_store,
         # The Ed25519 signature just verified under the key this did:key names.
         subject=signed_by,
-        subject_is_canonical=_is_canonical_did_key(signed_by),
+        subject_is_canonical=_pq.is_canonical_did_key(signed_by),
         signer=_pq.find_signer(payload),
         trust_inline_pub=pq_trust_inline_pub,
         pin_new=pq_pin_new,
@@ -692,18 +725,26 @@ def verify_signatures(
       ``pq_status == "not-checked"``. A key that comes from the badge's own
       ``pub`` counts here and is reported as ``pq_key_source == "inline"``.
     * ``"pq-required"``: a container must be present, no entry may fail, and at
-      least one entry must verify **under a key the verifier trusts**: one that
-      ``pq_key_resolver`` returned, or the one pinned for ``signed_by`` in
-      ``pq_binding_store``. A signature that verifies only under the badge's own
-      ``pub`` does not count (``not-checked`` / ``key-untrusted``): whoever can
-      forge the Ed25519 signature can put any key in ``pub``. A missing
-      container, a missing key and a missing ``pq`` extra all reject. With
-      neither a resolver nor a pin, every badge is rejected.
+      least one entry must verify **under a key the verifier trusts for this
+      signer**: one that ``pq_key_resolver`` returned for ``signed_by``, or the
+      one pinned for ``signed_by`` in ``pq_binding_store``. A signature that
+      verifies only under the badge's own ``pub`` does not count (``not-checked``
+      / ``key-untrusted``): whoever can forge the Ed25519 signature can put any
+      key in ``pub``. A missing container, a missing key and a missing ``pq``
+      extra all reject. With neither a resolver nor a pin, every badge is
+      rejected.
 
-    **Keys.** ``pq_key_resolver(alg, kid)`` is asked for every entry, with or
-    without ``pub``, and a key it returns is the one that is used; an entry whose
-    ``pub`` is a different key fails (``key-conflict``). Otherwise the key is the
-    entry's ``pub``, or the key recorded in the signer's pin.
+    **Keys.** ``pq_key_resolver(issuer, alg, kid)`` is asked for every entry,
+    with or without ``pub``. ``issuer`` is this badge's ``signed_by``: a key is
+    trusted only for the signer it was registered for, and one registered for
+    another signer is never used here. A key the resolver returns is the one that
+    is used; an entry whose ``pub`` is a different key fails (``key-conflict``).
+    A resolver that knows the key but holds it for another signer raises
+    :class:`sm_conformance.PQKeyIssuerError`, and the badge is rejected under
+    ``"auto"`` and ``"pq-required"`` (``key-issuer-mismatch``);
+    :func:`sm_conformance.pq_issuer_key_resolver` builds such a resolver from a map
+    of signers to keys. Otherwise the key is the entry's ``pub``, or the key
+    recorded in the signer's pin.
 
     **Binding store.** ``pq_binding_store`` is read, never written, unless
     ``pq_pin_new`` is set. It is looked up under the badge's ``signed_by``. If
@@ -717,7 +758,10 @@ def verify_signatures(
     ``"pq-required"``. That is trust on first use: it shows that *some* ML-DSA key
     signed the badge, not that the key is the signer's. ``pq_pin_new=True`` pins
     the signer's key when it has no pin yet, the badge is accepted and every
-    entry verified; it needs ``pq_binding_store``.
+    entry verified; it needs ``pq_binding_store``. The pin is the last thing this
+    function does: a badge it rejects leaves no pin. This function does not look
+    at the run result, so prefer :func:`sm_conformance.verify_badge`, which pins
+    only after its admission gates have passed as well.
 
     Returns a :class:`SignatureReport`. Raises :class:`VerificationError` for an
     Ed25519 or schema failure and :class:`PQVerificationError` (a subclass, stage

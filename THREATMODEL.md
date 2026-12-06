@@ -120,8 +120,10 @@ working reference for consuming these badges.
    stamp from a lab you trust (T1, T7). **Track key history** and choose a grandfathering
    policy for badges whose `completed_at` predates a key rotation (T6). If badges must
    stay trustworthy after Ed25519 does not (T11): record each runtime's ML-DSA key now —
-   in your key resolver, or as a pin (`pq_binding_store`, enrolled with `pq_pin_new`) —
-   verify with `pq_policy="pq-required"`, and read `pq_status` / `pq_key_source` rather
+   in your key resolver, registered for that runtime's `did:key` only, or as a pin
+   (`pq_binding_store`, enrolled with `pq_pin_new` together with a resolver that vouches
+   for the key; an in-badge key is pinned only with `pq_trust_inline_pub`, which is trust
+   on first use) — verify with `pq_policy="pq-required"`, and read `pq_status` / `pq_key_source` rather
    than inferring them from acceptance. `not-checked` is not `verified`.
 6. **Establish recency (strongest signal first):**
    - **Preferred:** require a rung-2 `method:"lab-rerun"` — an independently timestamped

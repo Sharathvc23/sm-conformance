@@ -47,10 +47,12 @@ from jsonschema.exceptions import ValidationError
 
 from sm_conformance import pq as _pq
 from sm_conformance.badge import (
+    CanonicalizationError,
     PQVerificationError,
     SignatureReport,
     VerificationError,
     _check_pq,
+    _decode_signature,
     _verify_classical,
     canonical_json,
     derive_did_key,
@@ -115,7 +117,13 @@ def counter_sign(
 
 
 def _verify_classical_countersigned(envelope: dict[str, Any]) -> dict[str, Any]:
-    """SPEC.md §12.1: both Ed25519 signatures and both schemas. Returns the inner payload."""
+    """SPEC.md §12.1: both Ed25519 signatures and both schemas. Returns the inner payload.
+
+    Everything in ``envelope`` is the sender's. Whatever its shape, types, sizes
+    or depth, the outcome is the inner payload or a :class:`CountersignError`.
+    """
+    if not isinstance(envelope, dict):
+        raise CountersignError("counter-signed envelope must be an object")
     for field in ("payload", "countersigned_by", "countersigned_at", "countersignature"):
         if field not in envelope:
             raise CountersignError(f"counter-signed envelope missing required field: {field}")
@@ -135,12 +143,20 @@ def _verify_classical_countersigned(envelope: dict[str, Any]) -> dict[str, Any]:
     except ValueError as exc:
         raise CountersignError(f"invalid countersigned_by: {exc}") from exc
     try:
-        sig = base64.b64decode(envelope["countersignature"], validate=True)
-    except Exception as exc:
-        raise CountersignError(f"countersignature is not valid base64: {exc}") from exc
+        sig = _decode_signature(envelope["countersignature"], "countersignature")
+    except VerificationError as exc:
+        raise CountersignError(str(exc)) from exc
     try:
-        Ed25519PublicKey.from_public_bytes(lab_pubkey).verify(sig, canonical_json(payload))
-    except InvalidSignature as exc:
+        canonical = canonical_json(payload)
+    except CanonicalizationError as exc:
+        raise CountersignError(f"counter-signed payload is not canonicalizable: {exc}") from exc
+    except RecursionError as exc:
+        raise CountersignError(
+            "counter-signed payload is not canonicalizable: nested too deeply"
+        ) from exc
+    try:
+        Ed25519PublicKey.from_public_bytes(lab_pubkey).verify(sig, canonical)
+    except (InvalidSignature, ValueError) as exc:
         raise CountersignError("counter-signature verification failed") from exc
 
     # Both signatures authentic — now enforce the wrapping envelope is well-formed
@@ -150,6 +166,10 @@ def _verify_classical_countersigned(envelope: dict[str, Any]) -> dict[str, Any]:
     except ValidationError as exc:
         raise CountersignError(
             f"counter-signed envelope failed schema validation: {exc.message}"
+        ) from exc
+    except RecursionError as exc:
+        raise CountersignError(
+            "counter-signed envelope failed schema validation: nested too deeply"
         ) from exc
 
     return inner_payload
@@ -169,9 +189,12 @@ def verify_countersigned_signatures(
     Both Ed25519 signatures and both schemas are checked first, exactly as
     :func:`verify_countersigned` always did. Then the **inner badge's**
     post-quantum container, if any, is checked under ``pq_policy`` with the
-    ``pq_*`` arguments of :func:`sm_conformance.verify_signatures`; the signer a
-    pin is looked up under is the inner badge's ``signed_by``. The lab's
-    counter-signature is Ed25519 only under every policy (SPEC.md §16.8).
+    ``pq_*`` arguments of :func:`sm_conformance.verify_signatures`, all of them:
+    the same policy, resolver, store and switches as for a bare badge. The signer
+    the resolver is asked about, and a pin is looked up under, is the inner
+    badge's ``signed_by``, never the lab. The lab's counter-signature is Ed25519
+    only under every policy (SPEC.md §16.8). With ``pq_pin_new`` the pin is the
+    last thing this function does; a rejected envelope leaves none.
 
     Returns the inner badge's :class:`sm_conformance.SignatureReport`. Raises
     :class:`CountersignError`; a post-quantum rejection is a
@@ -240,7 +263,8 @@ def verify_countersigned(
 def is_countersigned(envelope: dict[str, Any]) -> bool:
     """True if ``envelope`` is a counter-signed badge (vs a bare badge)."""
     return (
-        "countersignature" in envelope
+        isinstance(envelope, dict)
+        and "countersignature" in envelope
         and isinstance(envelope.get("payload"), dict)
         and ("badge" in envelope["payload"])
     )

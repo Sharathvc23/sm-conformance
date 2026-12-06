@@ -64,6 +64,7 @@ EXPECTED_VECTORS = (
     "pq-10-pub-conflicts-with-trusted-key",
     "pq-11-countersigned-hybrid",
     "pq-12-two-suites",
+    "pq-13-key-of-another-signer",
 )
 
 # The Ed25519-only vectors and the schemas, as released in 0.4.0. Rule: existing
