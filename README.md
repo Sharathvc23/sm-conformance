@@ -66,6 +66,8 @@ bring those.
   the two signatures reported separately. Needs the `pq` extra.
 - `compute_suite_digest(path)` — pin a badge to a vector corpus (cross-platform stable).
 - `derive_did_key` / `parse_did_key` — W3C `did:key` (base58btc, multicodec `0xed01`).
+- `ed25519_key_problem(pub)` — why a key cannot name a signer (small order, non-reduced,
+  wrong length); verification refuses such a `signed_by` / `countersigned_by` (SPEC §9).
 - `run_extensions(surface, target, build=…)` — namespaced run provenance incl. build.
 - `sm-verify-badge` CLI with admission gates: `--expected-suite-digest`,
   `--expected-total-vectors`, `--max-skipped` / `--forbid-skip` / `--require-skip-ids`,

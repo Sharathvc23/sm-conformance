@@ -220,7 +220,11 @@ corpus.
 
 ## 9. Verification algorithm
 A verifier **MUST**, in order: (1) confirm the four envelope members are present;
-(2) parse `signed_by` to a 32-byte Ed25519 key (reject non-`did:key`); (3) base64-
+(2) parse `signed_by` to a 32-byte Ed25519 key (reject non-`did:key`), and reject a key
+that is one of the 14 encodings of a point of small order (order 1, 2, 4 or 8) or whose
+y-coordinate is not reduced (y ≥ 2^255 − 19): under a small-order key one signature made
+without any secret verifies every payload, and a non-reduced key is a second spelling of
+another key; (3) base64-
 decode `signature`; (4) verify the signature over `canonical_json(payload)`
 (rejecting a payload outside the §6 value space before checking); (5) **validate the
 envelope against the schema** (`conformance-envelope.schema.json`) — the schema is
@@ -231,7 +235,8 @@ xfailed + xpassed + errored == total_vectors`, and if an expected total was supp
 (`--expected-total-vectors`), confirm `total_vectors` equals it; (8) apply the skip
 policy — fail if `skipped > --max-skipped`, if any `--forbid-skip` ID is in
 `skipped_vectors`, or (with `--require-skip-ids`) if `skipped > 0` without
-`skipped_vectors`; (9) if `--expected-build` was supplied, confirm
+`skipped_vectors`, or if the number of IDs in `skipped_vectors` differs from `skipped`
+(an unnamed skip is one `--forbid-skip` cannot see); (9) if `--expected-build` was supplied, confirm
 `extensions.conformance.run.build` equals it; (10) if `--max-age-days` was supplied,
 confirm the **signed `completed_at`** (never the unsigned `countersigned_at`, §12.1)
 is within the bound, **and in every case** reject a badge whose `completed_at`,
@@ -318,7 +323,7 @@ The lab signs `canonical_json(payload)` (§6) with its own Ed25519 key. Because 
 A verifier given a counter-signed envelope **MUST**:
 
 1. Verify the inner `payload.badge` as a badge per §9 (the runtime's own signature). Reject if it fails.
-2. Recover the lab public key from `countersigned_by` (`did:key`, §9.2) and verify `countersignature` over `canonical_json(payload)`. Reject if it fails.
+2. Recover the lab public key from `countersigned_by` (`did:key`, §9.2), reject it as in §9 step (2) if it is a small-order or non-reduced key, and verify `countersignature` over `canonical_json(payload)`. Reject if it fails.
 3. Apply the pass gate and freshness/skew checks (§9 steps 10–11) to the **inner** badge payload, and the §12.2 admission gates to the wrapper.
 
 Like the badge's `signed_at`, `countersigned_at` sits outside the signed payload, so it is **forgeable**: a holder can set it to any value without invalidating the countersignature. A relying party **MUST NOT** gate freshness on `countersigned_at` (it **SHOULD** still refuse a `countersigned_at` that lies in the future beyond the §9 skew — an honest lab never emits one, so a future value is an inconsistency, not evidence). Freshness, if required, **MUST** be taken from a **signed** timestamp — the inner badge's `completed_at` (which `verify_countersigned` returns and `--max-age-days` reads). Note that a `method: "verified"` counter-sign (the lab confirmed the inner signature and counts without re-running) carries **no fresh signed timestamp of its own** beyond that inner `completed_at`, so it cannot support a freshness claim newer than the original run; only `lab-rerun` re-stamps a recent run.

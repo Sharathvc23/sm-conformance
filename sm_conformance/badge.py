@@ -86,6 +86,54 @@ MAX_SIGNATURE_CHARS = 88
 # the signed value space — rejected up front, like a float.
 MAX_SAFE_INTEGER = 2**53 - 1
 
+_ED25519_P = 2**255 - 19
+
+#: The seven y-coordinate encodings (sign bit cleared) of the eight edwards25519
+#: points of order 1, 2, 4 or 8, including the non-canonical spellings ``p`` and
+#: ``p + 1``. With the sign bit set or clear they are the 14 encodings of a
+#: small-order point. No private key exists for such a point, and one signature
+#: made without any secret verifies every message under it.
+_ED25519_SMALL_ORDER_Y: frozenset[bytes] = frozenset(
+    bytes.fromhex(encoded)
+    for encoded in (
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    )
+)
+
+
+def ed25519_key_problem(public_key: bytes) -> str | None:
+    """Why ``public_key`` cannot name a signer, or ``None`` when it can.
+
+    ``"length"`` for anything but 32 bytes, ``"small-order"`` for one of the 14
+    encodings of a point of order 1, 2, 4 or 8, and ``"non-canonical"`` for a
+    y-coordinate that is not reduced modulo p (y >= p). A verifier refuses such a
+    key before it checks any signature (SPEC.md §9 step 2): under a small-order
+    key a constant signature verifies every payload, and a non-canonical key is a
+    second spelling of another key. Pure standard library; never raises.
+    """
+    if not isinstance(public_key, bytes | bytearray) or len(public_key) != 32:
+        return "length"
+    masked = bytes(public_key[:31]) + bytes([public_key[31] & 0x7F])
+    if masked in _ED25519_SMALL_ORDER_Y:
+        return "small-order"
+    if int.from_bytes(masked, "little") >= _ED25519_P:
+        return "non-canonical"
+    return None
+
+
+def _verifying_key(public_key: bytes) -> Ed25519PublicKey:
+    """The Ed25519 key to verify with, or ``ValueError`` for a key that names nobody."""
+    problem = ed25519_key_problem(public_key)
+    if problem is not None:
+        raise ValueError(f"Ed25519 public key refused: {problem}")
+    return Ed25519PublicKey.from_public_bytes(public_key)
+
 
 class CanonicalizationError(Exception):
     """A value cannot be safely canonicalized for signing (see SPEC.md §6)."""
@@ -634,7 +682,11 @@ def _verify_classical(envelope: dict[str, Any]) -> dict[str, Any]:
         # it is a rejection, not a crash of the verifier.
         raise VerificationError("payload is not canonicalizable: nested too deeply") from exc
     try:
-        Ed25519PublicKey.from_public_bytes(pubkey).verify(sig, canonical)
+        verifying_key = _verifying_key(pubkey)
+    except ValueError as exc:
+        raise VerificationError(f"invalid signed_by: {exc}") from exc
+    try:
+        verifying_key.verify(sig, canonical)
     except (InvalidSignature, ValueError) as exc:
         raise VerificationError("signature verification failed") from exc
     # Authenticate the bytes first (above), then enforce that the signed structure
