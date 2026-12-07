@@ -46,6 +46,7 @@ from pq_support import (
 )
 
 from sm_conformance import (
+    PQ_ISSUER_AWARE_MARKER,
     CountersignError,
     PQKeyIssuerError,
     PQKeyNotEnrolledError,
@@ -272,8 +273,9 @@ def test_trust_on_first_use_still_works_for_a_signer_nobody_knows(keys: dict[str
 
 def test_a_custom_resolver_enrols_a_signer_by_raising(keys: dict[str, Any]) -> None:
     """The contract for resolvers written by hand: raise PQKeyNotEnrolledError
-    for a signer you hold keys for. One that answers None cannot be told from a
-    resolver that has never heard of the signer, so the switch then applies."""
+    for a signer you hold keys for, and say so with the issuer-aware marker. One
+    that answers None cannot be told from a resolver that has never heard of the
+    signer, so the switch is refused with it."""
     real, forged = keys["real"], keys["forged"]
     runtime = did_of(RUNTIME_SEED)
 
@@ -289,11 +291,12 @@ def test_a_custom_resolver_enrols_a_signer_by_raising(keys: dict[str, Any]) -> N
             return real.public_key_bytes()
         return None
 
+    setattr(signalling, PQ_ISSUER_AWARE_MARKER, True)
     common: dict[str, Any] = {"pq_policy": "pq-required", "pq_trust_inline_pub": True}
     assert _rejected(forged, pq_key_resolver=signalling, **common).pq_reason == "key-untrusted"
-    # Documented limitation of a resolver that does not signal.
-    silent_verdict = verify_badge(forged, now=NOW, pq_key_resolver=silent, **common)
-    assert (silent_verdict.pq_key_source, silent_verdict.pq_verified) == ("inline", None)
+    # A resolver that does not signal cannot be combined with the switch at all.
+    with pytest.raises(ValueError, match=PQ_ISSUER_AWARE_MARKER):
+        verify_badge(forged, now=NOW, pq_key_resolver=silent, **common)
     # Without the switch, signalling or not makes no difference.
     for resolver in (signalling, silent):
         auto = verify_badge(forged, now=NOW, pq_key_resolver=resolver)
