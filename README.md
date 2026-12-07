@@ -209,7 +209,12 @@ Things to know:
   for a pinned signer it is `binding-mismatch`. `pq_issuer_key_resolver` tells the two
   cases apart. A resolver you write yourself must raise `PQKeyNotEnrolledError` for a
   signer it holds keys for when the `kid` is none of them; one that returns `None` cannot
-  be told from a resolver that has never heard of the signer.
+  be told from a resolver that has never heard of the signer. So
+  `pq_trust_inline_pub=True` together with a resolver is accepted only when the
+  resolver is marked issuer-aware, and raises `ValueError` otherwise:
+  `pq_issuer_key_resolver` marks its resolver, and a resolver of your own that keeps
+  the rule can set `__sm_pq_issuer_aware__ = True`. Without a resolver,
+  `pq_trust_inline_pub=True` works as before.
 - **The resolver wins, and is per signer.** `pq_key_resolver(issuer, alg, kid)` returns
   the raw public key bytes of a key you trust **for that issuer** (the badge's
   `signed_by`), or `None`. A key trusted for one signer never verifies another signer's

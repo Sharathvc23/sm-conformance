@@ -499,7 +499,14 @@ let whoever can forge the Ed25519 signature replace the very key the verifier ho
 that signer. A resolver therefore has to say when it holds keys for a signer but not the
 one asked for; in the reference implementation it raises `PQKeyNotEnrolledError`, as
 `pq_issuer_key_resolver` does. A resolver that answers only "no key" cannot be told
-from one that has never heard of the signer.
+from one that has never heard of the signer, so a verifier **MUST** refuse
+`pq_trust_inline_pub` together with a resolver that is not declared to keep this rule
+(an *issuer-aware* resolver), as a caller error, before it examines the badge. In the
+reference implementation such a resolver carries the attribute
+`__sm_pq_issuer_aware__ = True`, which `pq_issuer_key_resolver` sets; any other resolver
+combined with `pq_trust_inline_pub=True` raises `ValueError`. Trust on first use without
+a resolver is unchanged: every signer is then one the verifier has no record of, and a
+pin still guards every later badge.
 
 The verifier reports the source of the key (§16.6): `resolver`; `pinned`, when it is the
 key pinned for the signer; or `inline`, when only the badge's own `pub` vouches for it.
@@ -723,6 +730,9 @@ only when a container has to be made or checked.
   one from a map of signers to their keys. It raises `PQKeyIssuerError` for a key held
   for another signer, and `PQKeyNotEnrolledError` for a signer it holds keys for when the
   key asked for is none of them; a resolver written by hand should do the same (§16.4).
+  `pq_trust_inline_pub=True` together with a resolver needs an issuer-aware one: built
+  by `pq_issuer_key_resolver`, or marked with `__sm_pq_issuer_aware__ = True`
+  (`PQ_ISSUER_AWARE_ATTR`); otherwise `ValueError` is raised (§16.4).
 - CLI: `--pq-policy`, `--pq-trusted-key-file` (a JSON object mapping each signer's
   `did:key` to its multibase ML-DSA keys), `--pq-pinned-key-file` (read only; the CLI
   never pins) and `--pq-trust-inline-pub` (only for signers neither file lists). Every

@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.5.1 — Trust on first use needs an issuer-aware resolver
+
+### Changed
+
+- **`pq_trust_inline_pub=True` together with a `pq_key_resolver` now needs an
+  issuer-aware resolver** (SPEC §16.4). This tightens an opt-in path. A resolver that
+  returns `None` for an unknown `kid` of a signer whose keys it holds cannot be told
+  apart from one that has never heard of the signer, so with trust on first use the
+  badge's own `pub` could stand in for the enrolled key: accepted under `pq-required`
+  and, with `pq_pin_new`, pinned. Such a combination now raises `ValueError` at call
+  time in `verify_badge`, `verify_envelope`, `verify_signatures`,
+  `verify_countersigned`, `verify_countersigned_signatures` and `sm_conformance.pq.check`,
+  unless the resolver carries `__sm_pq_issuer_aware__ = True`. The check runs with or
+  without the `pq` extra.
+- `pq_issuer_key_resolver` now marks the resolver it returns (new constant
+  `PQ_ISSUER_AWARE_ATTR`), so it, and the CLI's `--pq-trusted-key-file`, work as before.
+- Unchanged: `pq_trust_inline_pub=True` without a resolver (trust on first use; a pin
+  still guards every later badge), and every verdict with `pq_trust_inline_pub=False`.
+
+The stored vectors are byte-identical, and no vector configuration changes: the
+configurations that set `pq_trust_inline_pub` have no trusted keys, so no resolver.
+
 ## v0.5.0 — Optional post-quantum (ML-DSA) signatures on badges
 
 A badge is a long-lived signed record. It can now carry an ML-DSA (FIPS 204) signature

@@ -62,6 +62,7 @@ from sm_conformance import (
     PQVerificationError,
     VerificationError,
     counter_sign,
+    pq_issuer_key_resolver,
     sign_envelope,
     verify_badge,
     verify_countersigned,
@@ -197,11 +198,17 @@ def test_resolver_is_consulted_even_when_pub_is_present() -> None:
         "inline",
     )
     assert "pq_signature" not in unknown.gates
-    # Unless the caller explicitly trusts the in-badge key.
+    # Unless the caller explicitly trusts the in-badge key, with a resolver that
+    # can say "enrolled" (here: one that holds no key at all).
     tofu = verify_badge(
-        hybrid, now=NOW, pq_key_resolver=lambda i, a, k: None, pq_trust_inline_pub=True
+        hybrid, now=NOW, pq_key_resolver=pq_issuer_key_resolver({}), pq_trust_inline_pub=True
     )
     assert (tofu.pq_status, tofu.pq_key_source) == ("verified", "inline")
+    # A bare resolver cannot be combined with the switch.
+    with pytest.raises(ValueError, match="pq_issuer_key_resolver"):
+        verify_badge(
+            hybrid, now=NOW, pq_key_resolver=lambda i, a, k: None, pq_trust_inline_pub=True
+        )
 
 
 def test_resolver_disagreeing_with_pub_is_a_conflict() -> None:

@@ -62,6 +62,7 @@ from sm_conformance.countersign import (
 )
 from sm_conformance.pq import (
     PQ_EXTENSION_KEY,
+    PQ_ISSUER_AWARE_ATTR,
     PQ_KEY_SOURCES,
     PQ_POLICIES,
     PQ_PROFILE,
@@ -121,6 +122,7 @@ __all__ = [
     "verify_countersigned",
     # optional post-quantum signatures (SPEC.md §16) — need the `pq` extra to check
     "PQ_EXTENSION_KEY",
+    "PQ_ISSUER_AWARE_ATTR",
     "PQ_KEY_SOURCES",
     "PQ_POLICIES",
     "PQ_PROFILE",
