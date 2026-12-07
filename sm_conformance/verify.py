@@ -318,6 +318,15 @@ def verify_badge(
             raise VerificationError(
                 f"badge skipped {skipped} vectors but does not enumerate skipped_vectors."
             )
+        # The identities must account for every skip: a list shorter than the
+        # count leaves skips unnamed, and those are exactly the ones --forbid-skip
+        # cannot see. The schema makes the IDs unique, so equal length is exact.
+        listed = len(skipped_vectors) if isinstance(skipped_vectors, list) else 0
+        if listed != skipped:
+            raise VerificationError(
+                f"skipped_vectors names {listed} vectors but the badge records "
+                f"skipped={skipped}; every skip must be identified."
+            )
         gates.append("require_skip_ids")
     if max_skipped is not None:
         if skipped > max_skipped:

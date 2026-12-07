@@ -285,7 +285,10 @@ def main(argv: list[str] | None = None) -> int:
         "--require-skip-ids",
         action="store_true",
         default=False,
-        help="Fail if the badge skipped vectors but does not enumerate skipped_vectors.",
+        help=(
+            "Fail unless skipped_vectors names every skipped vector "
+            "(one ID per skip, as many IDs as the skipped count)."
+        ),
     )
     parser.add_argument(
         "--expected-build",

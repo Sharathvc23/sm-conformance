@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.5.2 — Weak Ed25519 keys and unnamed skips
+
+### Fixed
+
+- **Ed25519 keys of small order, and non-reduced keys, are refused** (SPEC §9 step 2,
+  §12.1). `signed_by` and `countersigned_by` are now checked before any signature: the
+  14 encodings of a point of order 1, 2, 4 or 8, and any key whose y-coordinate is not
+  below 2^255 − 19, are rejected (`invalid signed_by` / `invalid countersigned_by`).
+  Under such a key one signature made without any secret verified every payload, so a
+  badge or counter-signature could be produced for that `did:key` by anyone. New
+  public helper `ed25519_key_problem(public_key)`, exported from `sm_conformance`.
+- **`require_skip_ids` (`--require-skip-ids`) now needs one ID per skip** (SPEC §9
+  step 8). A badge with `skipped=3` and one ID in `skipped_vectors` used to pass the
+  gate, and `forbid_skip` could not see the two unnamed skips. The number of IDs must
+  now equal `skipped`. Only this opt-in gate changes; badges are not affected
+  otherwise.
+- Tests: `tests/test_deep_verify.py` (RFC 8032 §7.1 vectors, the small-order and
+  non-reduced keys, RFC 8785 string and ordering outputs, the SPEC §8 digest, skip
+  identities, and the age and skew bounds to the microsecond). One existing test used
+  `0xff * 32` as "another signer"; that is a non-reduced key, now refused earlier, so it
+  uses a real key instead.
+
+The stored vectors are byte-identical.
+
 ## v0.5.1 — Trust on first use needs an issuer-aware resolver
 
 ### Changed

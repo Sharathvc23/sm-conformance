@@ -39,10 +39,7 @@ import base64
 from typing import TYPE_CHECKING, Any
 
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import (
-    Ed25519PrivateKey,
-    Ed25519PublicKey,
-)
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from jsonschema.exceptions import ValidationError
 
 from sm_conformance import pq as _pq
@@ -54,6 +51,7 @@ from sm_conformance.badge import (
     _check_pq,
     _decode_signature,
     _verify_classical,
+    _verifying_key,
     canonical_json,
     derive_did_key,
     make_validator,
@@ -155,7 +153,11 @@ def _verify_classical_countersigned(envelope: dict[str, Any]) -> dict[str, Any]:
             "counter-signed payload is not canonicalizable: nested too deeply"
         ) from exc
     try:
-        Ed25519PublicKey.from_public_bytes(lab_pubkey).verify(sig, canonical)
+        lab_key = _verifying_key(lab_pubkey)
+    except ValueError as exc:
+        raise CountersignError(f"invalid countersigned_by: {exc}") from exc
+    try:
+        lab_key.verify(sig, canonical)
     except (InvalidSignature, ValueError) as exc:
         raise CountersignError("counter-signature verification failed") from exc
 

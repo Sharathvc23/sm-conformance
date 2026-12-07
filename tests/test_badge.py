@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 from referencing import Registry
@@ -104,8 +105,10 @@ def test_verify_rejects_tampered_signature(
 
 def test_verify_rejects_wrong_signer(sample_payload: dict[str, Any], signing_key: bytes) -> None:
     envelope = sign_envelope(sample_payload, signing_key, "2026-05-30T12:00:00+00:00")
-    different_pubkey = bytes([255] * 32)
-    envelope["signed_by"] = derive_did_key(different_pubkey)
+    # A real key that did not sign. (The bytes 0xff * 32 used here until 0.5.2 are
+    # a non-canonical encoding, now refused before any signature is checked.)
+    different_pubkey = Ed25519PrivateKey.from_private_bytes(bytes([255] * 32)).public_key()
+    envelope["signed_by"] = derive_did_key(different_pubkey.public_bytes_raw())
     with pytest.raises(VerificationError, match="signature verification failed"):
         verify_envelope(envelope)
 
