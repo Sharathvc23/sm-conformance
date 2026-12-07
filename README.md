@@ -215,6 +215,16 @@ Things to know:
   `pq_issuer_key_resolver` marks its resolver, and a resolver of your own that keeps
   the rule can set `__sm_pq_issuer_aware__ = True`. Without a resolver,
   `pq_trust_inline_pub=True` works as before.
+  The marker is a promise about behaviour, kept as a plain attribute.
+  `functools.partial`, a lambda and a bound method that wrap a marked resolver do not
+  carry it, so combining one with `pq_trust_inline_pub=True` raises `ValueError` (mark
+  the wrapper yourself if it keeps the rule). `functools.wraps` (`update_wrapper`) and
+  `functools.lru_cache` copy it, so such a wrapper must keep the rule: it must never
+  swallow `PQKeyNotEnrolledError` and never return `None` for a signer whose keys it
+  holds. For a `kid` that is none of an enrolled signer's keys, `pq_issuer_key_resolver`
+  raises `PQKeyNotEnrolledError`: the signature is then `not-checked` /
+  `key-untrusted` under `auto` (accepted on Ed25519), the badge is rejected under
+  `pq-required`, and the key is never pinned.
 - **The resolver wins, and is per signer.** `pq_key_resolver(issuer, alg, kid)` returns
   the raw public key bytes of a key you trust **for that issuer** (the badge's
   `signed_by`), or `None`. A key trusted for one signer never verifies another signer's

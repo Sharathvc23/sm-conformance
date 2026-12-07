@@ -63,6 +63,7 @@ from sm_conformance.countersign import (
 from sm_conformance.pq import (
     PQ_EXTENSION_KEY,
     PQ_ISSUER_AWARE_ATTR,
+    PQ_ISSUER_AWARE_MARKER,
     PQ_KEY_SOURCES,
     PQ_POLICIES,
     PQ_PROFILE,
@@ -72,6 +73,7 @@ from sm_conformance.pq import (
     PQKeyNotEnrolledError,
     PQKeyResolver,
     PQUnavailableError,
+    is_issuer_aware,
     pq_available,
     pq_issuer_key_resolver,
 )
@@ -119,10 +121,12 @@ __all__ = [
     "CountersignError",
     "counter_sign",
     "is_countersigned",
+    "is_issuer_aware",
     "verify_countersigned",
     # optional post-quantum signatures (SPEC.md §16) — need the `pq` extra to check
     "PQ_EXTENSION_KEY",
     "PQ_ISSUER_AWARE_ATTR",
+    "PQ_ISSUER_AWARE_MARKER",
     "PQ_KEY_SOURCES",
     "PQ_POLICIES",
     "PQ_PROFILE",

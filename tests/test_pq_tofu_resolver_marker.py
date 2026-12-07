@@ -44,7 +44,7 @@ from pq_support import (
 )
 
 from sm_conformance import (
-    PQ_ISSUER_AWARE_ATTR,
+    PQ_ISSUER_AWARE_MARKER,
     PQKeyNotEnrolledError,
     PQUnavailableError,
     PQVerificationError,
@@ -84,7 +84,7 @@ def test_a_bare_resolver_with_trust_on_first_use_raises(policy: str) -> None:
     for function in ENTRY_POINTS:
         with pytest.raises(ValueError, match="pq_issuer_key_resolver") as err:
             function(forged, **kw)
-        assert PQ_ISSUER_AWARE_ATTR in str(err.value)
+        assert PQ_ISSUER_AWARE_MARKER in str(err.value)
     with pytest.raises(ValueError, match="issuer-aware"):
         verify_badge(forged, now=NOW, **kw)
     assert store.get(did_of(RUNTIME_SEED)) is None
@@ -113,6 +113,54 @@ def test_the_countersigned_paths_and_the_low_level_check_refuse_it() -> None:
         )
 
 
+@pytest.mark.parametrize("switch", [True, 1, "yes"])
+def test_the_low_level_check_refuses_any_truthy_switch(switch: Any) -> None:
+    """``pq.check`` called directly, with a valid attacker container, a resolver
+    that answers ``None`` and any truthy switch: refused, never ``verified``."""
+    require_pq()
+    from sm_conformance.badge import _canonical_for
+
+    forged = badge(pq_signer=pq_signer())
+    payload = forged["payload"]
+    present, container = pq_module.find_container(payload)
+    assert present
+
+    def bare(issuer: str, alg: str, kid: str) -> bytes | None:
+        return None
+
+    with pytest.raises(ValueError, match="issuer-aware") as err:
+        pq_module.check(
+            present,
+            container,
+            _canonical_for(payload),
+            policy="pq-required",
+            resolver=bare,
+            binding_store=None,
+            subject=did_of(RUNTIME_SEED),
+            subject_is_canonical=True,
+            signer=pq_module.find_signer(payload),
+            trust_inline_pub=switch,
+        )
+    assert PQ_ISSUER_AWARE_MARKER in str(err.value)
+
+
+def test_the_marker_names_and_the_predicate_are_exported() -> None:
+    import sm_conformance
+
+    assert sm_conformance.PQ_ISSUER_AWARE_MARKER == "__sm_pq_issuer_aware__"
+    assert sm_conformance.PQ_ISSUER_AWARE_ATTR is sm_conformance.PQ_ISSUER_AWARE_MARKER
+    assert {"PQ_ISSUER_AWARE_MARKER", "PQ_ISSUER_AWARE_ATTR", "is_issuer_aware"} <= set(
+        sm_conformance.__all__
+    )
+
+    def bare(issuer: str, alg: str, kid: str) -> bytes | None:
+        return None
+
+    assert sm_conformance.is_issuer_aware(bare) is False
+    setattr(bare, PQ_ISSUER_AWARE_MARKER, True)
+    assert sm_conformance.is_issuer_aware(bare) is True
+
+
 def test_the_check_runs_without_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:
     """The refusal is a caller mistake, so it does not depend on the backend."""
     plain = badge()
@@ -132,7 +180,7 @@ def test_only_true_counts_as_the_marker(marker: object) -> None:
     require_pq()
     real, _ = _keys()
     bare = resolver_for(real)
-    setattr(bare, PQ_ISSUER_AWARE_ATTR, marker)
+    setattr(bare, PQ_ISSUER_AWARE_MARKER, marker)
     with pytest.raises(ValueError, match="issuer-aware"):
         verify_signatures(badge(pq_signer=real), pq_key_resolver=bare, pq_trust_inline_pub=True)
 
@@ -144,7 +192,7 @@ def test_the_helper_is_marked_and_keeps_the_enrolled_signer() -> None:
     require_pq()
     real, attacker = _keys()
     resolver = pq_issuer_key_resolver(trusted_keys((RUNTIME_SEED, real)))
-    assert getattr(resolver, PQ_ISSUER_AWARE_ATTR) is True
+    assert getattr(resolver, PQ_ISSUER_AWARE_MARKER) is True
     forged = badge(pq_signer=attacker)
     for policy in ("auto", "pq-required"):
         store = new_store()
@@ -221,7 +269,7 @@ def test_a_caller_marked_resolver_is_honoured() -> None:
             return bytes(real.public_key_bytes())
         raise PQKeyNotEnrolledError(kid)
 
-    setattr(resolve, PQ_ISSUER_AWARE_ATTR, True)
+    setattr(resolve, PQ_ISSUER_AWARE_MARKER, True)
     with pytest.raises(PQVerificationError) as caught:
         verify_signatures(
             badge(pq_signer=attacker),

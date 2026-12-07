@@ -128,7 +128,7 @@ PQ_KEY_SOURCES = (PQ_KEY_RESOLVER, PQ_KEY_PINNED, PQ_KEY_INLINE)
 #:   per issuer MUST raise it, or ``pq_trust_inline_pub`` cannot tell an enrolled
 #:   signer from an unknown one. For that reason ``pq_trust_inline_pub=True``
 #:   together with a resolver is honoured only when the resolver is marked
-#:   issuer-aware (:data:`PQ_ISSUER_AWARE_ATTR`); otherwise it raises
+#:   issuer-aware (:data:`PQ_ISSUER_AWARE_MARKER`); otherwise it raises
 #:   ``ValueError``.
 #:
 #: If it raises anything else, or returns anything else, the badge is rejected
@@ -158,7 +158,9 @@ MAX_KEYS_PER_ISSUER = 16
 #: for the enrolled one. :func:`pq_issuer_key_resolver` sets it; a caller-written
 #: resolver that keeps the contract may set it itself
 #: (``resolver.__sm_pq_issuer_aware__ = True``).
-PQ_ISSUER_AWARE_ATTR = "__sm_pq_issuer_aware__"
+PQ_ISSUER_AWARE_MARKER = "__sm_pq_issuer_aware__"
+#: Former name of :data:`PQ_ISSUER_AWARE_MARKER`, kept as an alias.
+PQ_ISSUER_AWARE_ATTR = PQ_ISSUER_AWARE_MARKER
 
 _ED25519_MULTICODEC = b"\xed\x01"
 
@@ -232,7 +234,7 @@ def pq_issuer_key_resolver(
     :class:`PQKeyNotEnrolledError`, so ``pq_trust_inline_pub`` cannot put an
     in-badge key in place of the issuer's enrolled keys. Asked about an issuer it
     holds no key for, it returns ``None``. The resolver is marked issuer-aware
-    (:data:`PQ_ISSUER_AWARE_ATTR`), so it may be combined with
+    (:data:`PQ_ISSUER_AWARE_MARKER`), so it may be combined with
     ``pq_trust_inline_pub=True``.
 
     Raises ``ValueError`` / ``TypeError`` for a map that is not of this shape (an
@@ -293,13 +295,13 @@ def pq_issuer_key_resolver(
             )
         return None
 
-    setattr(resolve, PQ_ISSUER_AWARE_ATTR, True)
+    setattr(resolve, PQ_ISSUER_AWARE_MARKER, True)
     return resolve
 
 
 def is_issuer_aware(resolver: object) -> bool:
-    """Whether ``resolver`` is marked issuer-aware (:data:`PQ_ISSUER_AWARE_ATTR`)."""
-    return getattr(resolver, PQ_ISSUER_AWARE_ATTR, False) is True
+    """Whether ``resolver`` is marked issuer-aware (:data:`PQ_ISSUER_AWARE_MARKER`)."""
+    return getattr(resolver, PQ_ISSUER_AWARE_MARKER, False) is True
 
 
 def require_issuer_aware(resolver: object, trust_inline_pub: bool) -> None:
@@ -310,7 +312,7 @@ def require_issuer_aware(resolver: object, trust_inline_pub: bool) -> None:
         raise ValueError(
             "pq_trust_inline_pub=True with a key resolver needs an issuer-aware resolver: "
             "build it with sm_conformance.pq_issuer_key_resolver(...), or set "
-            f"{PQ_ISSUER_AWARE_ATTR} = True on a resolver that raises "
+            f"{PQ_ISSUER_AWARE_MARKER} = True on a resolver that raises "
             "PQKeyNotEnrolledError (never returns None) for an unknown kid of a signer "
             "it holds keys for"
         )
@@ -669,7 +671,7 @@ def check(
     signer is pinned; ``pq-required`` rejects.
 
     ``trust_inline_pub`` together with a ``resolver`` that is not marked
-    issuer-aware raises ``ValueError`` (:data:`PQ_ISSUER_AWARE_ATTR`).
+    issuer-aware raises ``ValueError`` (:data:`PQ_ISSUER_AWARE_MARKER`).
     """
     require_issuer_aware(resolver, trust_inline_pub)
     if policy == "classical":

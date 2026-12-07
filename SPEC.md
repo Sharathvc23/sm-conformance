@@ -508,6 +508,15 @@ combined with `pq_trust_inline_pub=True` raises `ValueError`. Trust on first use
 a resolver is unchanged: every signer is then one the verifier has no record of, and a
 pin still guards every later badge.
 
+The marker is a promise about behaviour, kept as a plain attribute. `functools.partial`,
+a lambda and a bound method that wrap a marked resolver do not carry it, so the opt-in
+together with one of them raises `ValueError`. `functools.wraps` (`update_wrapper`) and
+`functools.lru_cache` copy it, so such a wrapper must keep the rule: it must never
+swallow `PQKeyNotEnrolledError` and never return `None` for a signer whose keys it
+holds. For a `kid` that is none of an enrolled signer's keys, `pq_issuer_key_resolver`
+raises `PQKeyNotEnrolledError`: the signature is `not-checked` / `key-untrusted` under
+`auto`, the badge is rejected under `pq-required`, and nothing is pinned.
+
 The verifier reports the source of the key (§16.6): `resolver`; `pinned`, when it is the
 key pinned for the signer; or `inline`, when only the badge's own `pub` vouches for it.
 
@@ -732,7 +741,7 @@ only when a container has to be made or checked.
   key asked for is none of them; a resolver written by hand should do the same (§16.4).
   `pq_trust_inline_pub=True` together with a resolver needs an issuer-aware one: built
   by `pq_issuer_key_resolver`, or marked with `__sm_pq_issuer_aware__ = True`
-  (`PQ_ISSUER_AWARE_ATTR`); otherwise `ValueError` is raised (§16.4).
+  (`PQ_ISSUER_AWARE_MARKER`); otherwise `ValueError` is raised (§16.4).
 - CLI: `--pq-policy`, `--pq-trusted-key-file` (a JSON object mapping each signer's
   `did:key` to its multibase ML-DSA keys), `--pq-pinned-key-file` (read only; the CLI
   never pins) and `--pq-trust-inline-pub` (only for signers neither file lists). Every

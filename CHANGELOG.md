@@ -15,7 +15,13 @@
   unless the resolver carries `__sm_pq_issuer_aware__ = True`. The check runs with or
   without the `pq` extra.
 - `pq_issuer_key_resolver` now marks the resolver it returns (new constant
-  `PQ_ISSUER_AWARE_ATTR`), so it, and the CLI's `--pq-trusted-key-file`, work as before.
+  `PQ_ISSUER_AWARE_MARKER`, with `PQ_ISSUER_AWARE_ATTR` kept as an alias), so it, and
+  the CLI's `--pq-trusted-key-file`, work as before. `is_issuer_aware(resolver)` tells
+  whether a resolver carries the marker; all three are exported from `sm_conformance`.
+- README and SPEC: `functools.partial`, lambdas and bound methods drop the marker (the
+  call then raises); `functools.wraps` and `lru_cache` copy it, so such a wrapper must
+  keep the contract. They also state what the helper does for an unknown `kid` of an
+  enrolled signer (`not-checked` under `auto`, rejected under `pq-required`).
 - Unchanged: `pq_trust_inline_pub=True` without a resolver (trust on first use; a pin
   still guards every later badge), and every verdict with `pq_trust_inline_pub=False`.
 

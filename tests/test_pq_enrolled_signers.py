@@ -46,7 +46,7 @@ from pq_support import (
 )
 
 from sm_conformance import (
-    PQ_ISSUER_AWARE_ATTR,
+    PQ_ISSUER_AWARE_MARKER,
     CountersignError,
     PQKeyIssuerError,
     PQKeyNotEnrolledError,
@@ -291,11 +291,11 @@ def test_a_custom_resolver_enrols_a_signer_by_raising(keys: dict[str, Any]) -> N
             return real.public_key_bytes()
         return None
 
-    setattr(signalling, PQ_ISSUER_AWARE_ATTR, True)
+    setattr(signalling, PQ_ISSUER_AWARE_MARKER, True)
     common: dict[str, Any] = {"pq_policy": "pq-required", "pq_trust_inline_pub": True}
     assert _rejected(forged, pq_key_resolver=signalling, **common).pq_reason == "key-untrusted"
     # A resolver that does not signal cannot be combined with the switch at all.
-    with pytest.raises(ValueError, match=PQ_ISSUER_AWARE_ATTR):
+    with pytest.raises(ValueError, match=PQ_ISSUER_AWARE_MARKER):
         verify_badge(forged, now=NOW, pq_key_resolver=silent, **common)
     # Without the switch, signalling or not makes no difference.
     for resolver in (signalling, silent):
