@@ -19,7 +19,9 @@ from sm_conformance import (
     BADGE_LOOKUP_ORDER,
     BADGE_PATH,
     LEGACY_BADGE_PATHS,
+    BadgeLocationError,
     find_badge,
+    lookup_badge,
 )
 from sm_conformance.cli import main as verify_badge_main
 
@@ -112,6 +114,9 @@ def test_cli_prefers_new_path_even_when_legacy_file_would_fail(
     captured = capsys.readouterr()
     assert captured.out.startswith("OK")
     assert "deprecated" not in captured.err
+    # Which badge was read, and that the other one differs, is reported.
+    assert f"badge read from {tmp_path / BADGE_PATH}" in captured.err
+    assert "warning:" in captured.err and "different bytes" in captured.err
 
 
 def test_cli_reads_legacy_path_and_says_it_is_deprecated(
@@ -140,3 +145,92 @@ def test_same_badge_bytes_verify_at_either_path(tmp_path: Path) -> None:
     assert verify_badge_main([str(old_root)]) == 0
     assert verify_badge_main([str(new)]) == 0
     assert verify_badge_main([str(old)]) == 0
+
+
+# ── which badge, and links out of the root ─────────────────────────────
+
+
+def test_lookup_reports_identical_and_differing_badges(tmp_path: Path) -> None:
+    new = _place(tmp_path, BADGE_PATH, VALID)
+    old = _place(tmp_path, LEGACY, VALID)
+    found = lookup_badge(tmp_path)
+    assert (found.path, found.legacy, found.others, found.differs) == (new, False, (old,), False)
+    old.write_bytes(FAILING)
+    assert lookup_badge(tmp_path).differs is True
+    new.unlink()
+    found = lookup_badge(tmp_path)
+    assert (found.path, found.legacy, found.others, found.differs) == (old, True, (), False)
+
+
+def test_cli_identical_badges_give_no_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _place(tmp_path, BADGE_PATH, VALID)
+    _place(tmp_path, LEGACY, VALID)
+    assert verify_badge_main([str(tmp_path)]) == 0
+    err = capsys.readouterr().err
+    assert f"badge read from {tmp_path / BADGE_PATH}" in err
+    assert "warning:" not in err
+
+
+@pytest.mark.parametrize("relative", [BADGE_PATH, LEGACY])
+def test_file_link_out_of_the_root_is_refused(tmp_path: Path, relative: str) -> None:
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(VALID)
+    root = tmp_path / "root"
+    link = root / relative
+    link.parent.mkdir(parents=True)
+    link.symlink_to(outside)
+    with pytest.raises(BadgeLocationError, match="outside"):
+        find_badge(root)
+
+
+def test_directory_link_out_of_the_root_is_refused(tmp_path: Path) -> None:
+    outside = tmp_path / "elsewhere"
+    _place(outside, "conformance.json", VALID)
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / ".sm").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(BadgeLocationError):
+        find_badge(root)
+
+
+def test_link_out_at_the_legacy_path_is_refused_even_when_the_new_path_is_fine(
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(VALID)
+    root = tmp_path / "root"
+    _place(root, BADGE_PATH, VALID)
+    (root / ".nanda").mkdir()
+    (root / LEGACY).symlink_to(outside)
+    with pytest.raises(BadgeLocationError):
+        lookup_badge(root)
+
+
+def test_dangling_link_out_of_the_root_is_refused(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    (root / ".sm").mkdir(parents=True)
+    (root / BADGE_PATH).symlink_to(tmp_path / "missing.json")
+    with pytest.raises(BadgeLocationError):
+        find_badge(root)
+
+
+def test_link_inside_the_root_is_followed(tmp_path: Path) -> None:
+    target = _place(tmp_path, "artifacts/badge.json", VALID)
+    (tmp_path / ".sm").mkdir()
+    (tmp_path / BADGE_PATH).symlink_to(target)
+    assert find_badge(tmp_path) == tmp_path / BADGE_PATH
+
+
+def test_cli_link_out_of_the_root_exits_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(VALID)
+    root = tmp_path / "root"
+    (root / ".sm").mkdir(parents=True)
+    (root / BADGE_PATH).symlink_to(outside)
+    assert verify_badge_main([str(root)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("FAIL: cannot read") and "outside" in err

@@ -21,9 +21,9 @@ imports and behaves as before. A trusted ML-DSA key is trusted for one signer:
 ``pq_key_resolver`` is called as ``(issuer, alg, kid)``, and
 ``pq_issuer_key_resolver`` builds one from a map of signers to keys.
 
-A runtime ships its badge at ``BADGE_PATH`` (``.sm/conformance.json``);
-``find_badge(root)`` also accepts the deprecated ``.nanda/conformance.json``
-(SPEC.md §3.2).
+A runtime ships its badge at ``BADGE_PATH`` (``.sm/conformance.json``) and, during
+0.6.x, also at the deprecated ``.nanda/conformance.json``; ``find_badge(root)`` and
+``lookup_badge(root)`` read the new path first and then the old one (SPEC.md §3.2).
 """
 
 from __future__ import annotations
@@ -69,7 +69,10 @@ from sm_conformance.location import (
     BADGE_LOOKUP_ORDER,
     BADGE_PATH,
     LEGACY_BADGE_PATHS,
+    BadgeLocationError,
+    BadgeLookup,
     find_badge,
+    lookup_badge,
 )
 from sm_conformance.pq import (
     PQ_EXTENSION_KEY,
@@ -109,6 +112,9 @@ __all__ = [
     "BADGE_PATH",
     "LEGACY_BADGE_PATHS",
     "find_badge",
+    "lookup_badge",
+    "BadgeLocationError",
+    "BadgeLookup",
     "ED25519_MULTICODEC_PREFIX",
     "MAX_SAFE_INTEGER",
     "RUN_BUILD_KEY",

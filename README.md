@@ -86,12 +86,27 @@ serves it over HTTP **should** do so at the canonical URL **`/.well-known/confor
 — and advertise that URL from its discovery doc (a `conformance` field in the
 agent's well-known metadata document). See [`SPEC.md`](./SPEC.md) §3.2.
 
-The path was `.nanda/conformance.json` until 0.5.x. Readers still accept it as a
-deprecated alias, after the new path, at least until 0.7.0:
-`sm_conformance.find_badge(root)` and `sm-verify-badge <directory>` look for
-`.sm/conformance.json` first and then for the old path. The badge bytes are the
-same at either path. A runtime that ships the old file should ship the new one
-next to it for one release.
+The path was `.nanda/conformance.json` until 0.5.x. The rename has two phases:
+during 0.6.x a runtime writes the badge at both paths with identical bytes, and from
+0.7.0 the new path alone is the default. Readers always accept the old path, after
+the new one: `sm_conformance.find_badge(root)` / `lookup_badge(root)` and
+`sm-verify-badge <directory>` look for `.sm/conformance.json` first and then for the
+old path. The CLI says which file it read, warns when the other path holds different
+bytes, and refuses a path that is a link leading outside the directory. The badge
+bytes are the same at either path.
+
+**Deprecation policy** (worded the same in sm-arp, sm-parc, sm-conformance and
+sm-dissociation-receipt):
+
+- **Verifying.** The old names are always accepted when verifying signed or stored
+  data. Signed ledgers, credentials and badges live a long time, so verification of
+  the old names is not removed.
+- **Writing.** The old names stay the default for writing throughout the 0.6.x
+  release line, and the new names are opt-in. The new names become the default in
+  0.7.0.
+- **Badge files.** A repository that ships `.nanda/conformance.json` ships
+  `.sm/conformance.json` next to it, with identical bytes, through the 0.7.x release
+  line.
 
 ## Installation
 

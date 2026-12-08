@@ -1,33 +1,47 @@
 # Changelog
 
-## v0.6.0 — Neutral badge path, old path still accepted
+## v0.6.0 — Neutral badge path, phase 1: both paths written and read
 
 ### Changed
 
-- **The badge's on-disk path is now `.sm/conformance.json`** (SPEC §3.2). It was
-  `.nanda/conformance.json`. A runtime writes the new path. The badge's bytes, its
-  wire version `sm-conformance/0.1` and its signature do not change; only where the
-  file lives does.
+- **The badge's on-disk path has a new name, `.sm/conformance.json`** (SPEC §3.2). It
+  was `.nanda/conformance.json`. During 0.6.x a runtime writes the badge at both
+  paths, with identical bytes; from 0.7.0 the new path alone is the default. The
+  badge's bytes, its wire version `sm-conformance/0.1` and its signature do not
+  change; only where the file lives does.
 
 ### Added
 
-- `sm_conformance.find_badge(root)` and the constants `BADGE_PATH`,
-  `LEGACY_BADGE_PATHS` and `BADGE_LOOKUP_ORDER` (module `sm_conformance.location`).
-  `find_badge` looks for `.sm/conformance.json` first and then for the old
-  `.nanda/conformance.json`; only a regular file counts, and the new path wins when
-  both exist.
+- `sm_conformance.lookup_badge(root)` and `find_badge(root)`, the constants
+  `BADGE_PATH`, `LEGACY_BADGE_PATHS` and `BADGE_LOOKUP_ORDER`, and the types
+  `BadgeLookup` and `BadgeLocationError` (module `sm_conformance.location`). They look
+  for `.sm/conformance.json` first and then for the old `.nanda/conformance.json`; the
+  new path wins when both exist, and `lookup_badge` reports whether the other file has
+  different bytes. A link at either path that resolves outside the root is refused
+  (`BadgeLocationError`); a link that stays inside the root is followed.
 - `sm-verify-badge` (and `python -m sm_conformance`) accepts a runtime's root
-  directory as well as a badge file. It reads the badge through `find_badge`. A badge
-  found at the old path verifies as before, and a note on stderr names the new path.
-  A directory with no badge at either path exits 2, as a directory did before.
+  directory as well as a badge file. It reads the badge through `lookup_badge`, says
+  on stderr which file it read, and warns when the other path holds different bytes.
+  A link out of the directory, or a directory with no badge at either path, exits 2.
 - Tests: `tests/test_badge_location.py`.
+
+No code in this repository writes a badge file to a runtime's root (the vector
+generators write test fixtures only), so there is no writer to change.
 
 ### Deprecated
 
-- `.nanda/conformance.json` is a deprecated alias of `.sm/conformance.json`. Readers
-  accept it at least until 0.7.0; it may be removed after that. A runtime that ships
-  the old file should ship the new one next to it, with identical bytes, for one
-  release.
+**Deprecation policy** (worded the same in sm-arp, sm-parc, sm-conformance and
+sm-dissociation-receipt):
+
+- **Verifying.** The old names are always accepted when verifying signed or stored
+  data. Signed ledgers, credentials and badges live a long time, so verification of
+  the old names is not removed.
+- **Writing.** The old names stay the default for writing throughout the 0.6.x
+  release line, and the new names are opt-in. The new names become the default in
+  0.7.0.
+- **Badge files.** A repository that ships `.nanda/conformance.json` ships
+  `.sm/conformance.json` next to it, with identical bytes, through the 0.7.x release
+  line.
 
 The stored vectors are byte-identical.
 

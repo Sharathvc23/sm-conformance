@@ -92,24 +92,44 @@ purpose. A runtime **SHOULD** advertise that URL from its discovery document (e.
 it in one hop. The on-disk path and the served URL are distinct concerns: the file
 is where the artifact lives, `.well-known/` is where discovery metadata is fetched.
 
-**Renamed path (0.6.0).** The on-disk path was renamed to a neutral one. The badge's
-bytes, its wire version `sm-conformance/0.1` and its signature are unchanged; only
-where the file lives changed.
+**Renamed path (0.6.0, two phases).** The on-disk path has a new, neutral name. The
+badge's bytes, its wire version `sm-conformance/0.1` and its signature are unchanged;
+only where the file lives changes.
 
-| Old name (deprecated alias) | New name |
+| Old name (deprecated) | New name |
 |---|---|
 | `.nanda/conformance.json` | `.sm/conformance.json` |
 
-- A runtime **MUST** write its badge at `.sm/conformance.json`. A runtime that
-  already ships `.nanda/conformance.json` **SHOULD** ship both files, with identical
-  bytes, for one release, and then remove the old one.
-- A reader (a verifier, crawler or CI step) that looks a badge up under a runtime's
-  root **MUST** try `.sm/conformance.json` first and **MUST** then try
-  `.nanda/conformance.json`. When both exist the new path wins. Only a regular file
-  counts. The reference implementation is `sm_conformance.find_badge(root)`, and
-  `sm-verify-badge <directory>` uses it.
-- The old path is a deprecated alias. It is accepted at least until the next minor
-  version after this one (0.7.0) and may be removed after that.
+- **Writing (phase 1, 0.6.x).** A runtime **SHOULD** write its badge at both paths,
+  with identical bytes; `.sm/conformance.json` is the primary path. A runtime that
+  already ships `.nanda/conformance.json` **MUST** keep shipping it next to the new
+  file, with identical bytes, through the 0.7.x release line. From 0.7.0 (phase 2)
+  writing only `.sm/conformance.json` is the default.
+- **Reading.** A reader (a verifier, crawler or CI step) that looks a badge up under a
+  runtime's root **MUST** try `.sm/conformance.json` first and **MUST** then try
+  `.nanda/conformance.json`. When both exist the new path wins; a reader **SHOULD**
+  report which file it read, and **SHOULD** warn when the other path holds different
+  bytes, because a reader on the other path would see a different badge. A candidate
+  counts when it is a regular file, or a link (at the file or at a directory above
+  it) that resolves to a regular file inside the root. A link that resolves outside
+  the root **MUST** be refused, at either path; it does not fall through to the other
+  path. The reference implementation is `sm_conformance.lookup_badge(root)` /
+  `find_badge(root)`, and `sm-verify-badge <directory>` uses it.
+- Reading the old path is never removed (see the policy below): a badge is a signed
+  record and may be read long after it was written.
+
+**Deprecation policy** (worded the same in sm-arp, sm-parc, sm-conformance and
+sm-dissociation-receipt):
+
+- **Verifying.** The old names are always accepted when verifying signed or stored
+  data. Signed ledgers, credentials and badges live a long time, so verification of
+  the old names is not removed.
+- **Writing.** The old names stay the default for writing throughout the 0.6.x
+  release line, and the new names are opt-in. The new names become the default in
+  0.7.0.
+- **Badge files.** A repository that ships `.nanda/conformance.json` ships
+  `.sm/conformance.json` next to it, with identical bytes, through the 0.7.x release
+  line.
 
 ## 4. Envelope
 

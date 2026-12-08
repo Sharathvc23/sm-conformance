@@ -41,8 +41,9 @@ Exit status:
 
 A directory is read as a runtime's root: the badge is looked up at
 ``.sm/conformance.json`` and then at the deprecated ``.nanda/conformance.json``
-(:func:`sm_conformance.location.find_badge`). A badge found at the deprecated
-path verifies as before, and a note on stderr names the path to move it to.
+(:func:`sm_conformance.location.lookup_badge`). A note on stderr names the file
+that was read; a warning follows when the other path holds different bytes. A
+path that is a link leading outside the directory is refused (exit 2).
 """
 
 from __future__ import annotations
@@ -57,7 +58,12 @@ from typing import TYPE_CHECKING, Any, cast
 
 from sm_conformance.badge import VerificationError
 from sm_conformance.countersign import CountersignError
-from sm_conformance.location import BADGE_LOOKUP_ORDER, BADGE_PATH, find_badge, is_legacy_badge_path
+from sm_conformance.location import (
+    BADGE_LOOKUP_ORDER,
+    BADGE_PATH,
+    BadgeLocationError,
+    lookup_badge,
+)
 from sm_conformance.pq import (
     MAX_PUB_CHARS,
     PQ_KEY_INLINE,
@@ -121,20 +127,33 @@ def _resolve_badge_path(path: str) -> str:
 
     A file is read as given. A directory is a runtime's root: the badge is
     looked up there, ``.sm/conformance.json`` first and then the deprecated
-    ``.nanda/conformance.json``.
+    ``.nanda/conformance.json``. Which file was read is reported on stderr, with a
+    warning when the other path holds a badge with different bytes.
     """
     if not Path(path).is_dir():
         return path
-    found = find_badge(path)
-    if found is None:
+    try:
+        found = lookup_badge(path)
+    except BadgeLocationError as exc:
+        raise _BadgeFileError(f"cannot read {path}: {exc}") from exc
+    if found.path is None:
         tried = " or ".join(BADGE_LOOKUP_ORDER)
         raise _BadgeFileError(f"cannot read {path}: it is a directory with no badge at {tried}")
-    if is_legacy_badge_path(found, path):
+    if found.legacy:
         print(
-            f"note: badge read from the deprecated path {found}; ship it at {BADGE_PATH}",
+            f"note: badge read from the deprecated path {found.path}; ship it at {BADGE_PATH} too",
             file=sys.stderr,
         )
-    return str(found)
+    else:
+        print(f"note: badge read from {found.path}", file=sys.stderr)
+    if found.differs:
+        others = ", ".join(str(p) for p in found.others)
+        print(
+            f"warning: {others} also holds a badge, with different bytes; {found.path} was "
+            "verified. A reader that looks only at the other path sees a different badge.",
+            file=sys.stderr,
+        )
+    return str(found.path)
 
 
 def _load_key_file(path: str, option: str) -> dict[str, Any]:
