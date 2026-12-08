@@ -6,6 +6,7 @@ gate lives there, so a library caller and this CLI cannot disagree.
 Usage::
 
     sm-verify-badge <path-to-badge.json>
+    sm-verify-badge <runtime-root-directory>   # finds .sm/conformance.json (SPEC.md §3.2)
     sm-verify-badge <path> --expected-suite-digest sha256:<hex>
     sm-verify-badge <path> --pq-policy pq-required --pq-trusted-key-file trusted-keys.json
     python -m sm_conformance <path>        # same thing without the console script
@@ -33,9 +34,15 @@ module name no longer shadows the :func:`sm_conformance.verify_badge` function.)
 Exit status:
     0 — badge verifies, and (if asserted) suite_digest matches
     1 — verification failed
-    2 — the badge file cannot be read as JSON (not found, a directory, larger
-        than MAX_BADGE_FILE_BYTES, not UTF-8, not JSON, nested too deeply), or a
-        --pq-trusted-key-file / --pq-pinned-key-file that cannot be used
+    2 — the badge file cannot be read as JSON (not found, a directory that holds
+        no badge, larger than MAX_BADGE_FILE_BYTES, not UTF-8, not JSON, nested
+        too deeply), or a --pq-trusted-key-file / --pq-pinned-key-file that
+        cannot be used
+
+A directory is read as a runtime's root: the badge is looked up at
+``.sm/conformance.json`` and then at the deprecated ``.nanda/conformance.json``
+(:func:`sm_conformance.location.find_badge`). A badge found at the deprecated
+path verifies as before, and a note on stderr names the path to move it to.
 """
 
 from __future__ import annotations
@@ -50,6 +57,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from sm_conformance.badge import VerificationError
 from sm_conformance.countersign import CountersignError
+from sm_conformance.location import BADGE_LOOKUP_ORDER, BADGE_PATH, find_badge, is_legacy_badge_path
 from sm_conformance.pq import (
     MAX_PUB_CHARS,
     PQ_KEY_INLINE,
@@ -106,6 +114,27 @@ def _load_badge_file(path: str) -> Any:
         raise _BadgeFileError(f"invalid JSON: {exc}") from exc
     except RecursionError as exc:
         raise _BadgeFileError(f"invalid JSON: {path} is nested too deeply") from exc
+
+
+def _resolve_badge_path(path: str) -> str:
+    """The badge file to read for the ``path`` argument.
+
+    A file is read as given. A directory is a runtime's root: the badge is
+    looked up there, ``.sm/conformance.json`` first and then the deprecated
+    ``.nanda/conformance.json``.
+    """
+    if not Path(path).is_dir():
+        return path
+    found = find_badge(path)
+    if found is None:
+        tried = " or ".join(BADGE_LOOKUP_ORDER)
+        raise _BadgeFileError(f"cannot read {path}: it is a directory with no badge at {tried}")
+    if is_legacy_badge_path(found, path):
+        print(
+            f"note: badge read from the deprecated path {found}; ship it at {BADGE_PATH}",
+            file=sys.stderr,
+        )
+    return str(found)
 
 
 def _load_key_file(path: str, option: str) -> dict[str, Any]:
@@ -240,7 +269,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Verify a signed conformance badge",
     )
-    parser.add_argument("path", help="Path to conformance.json")
+    parser.add_argument(
+        "path",
+        help=(
+            "Path to the badge file, or to a runtime's root directory: the badge is then "
+            f"read from {BADGE_PATH} (or, deprecated, from "
+            f"{BADGE_LOOKUP_ORDER[1]})."
+        ),
+    )
     parser.add_argument(
         "--expected-suite-digest",
         default=None,
@@ -406,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        envelope = _load_badge_file(args.path)
+        envelope = _load_badge_file(_resolve_badge_path(args.path))
     except _BadgeFileError as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 2

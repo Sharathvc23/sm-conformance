@@ -20,6 +20,10 @@ pq_policy=...)`` says what a verifier requires of them. Both need the optional
 imports and behaves as before. A trusted ML-DSA key is trusted for one signer:
 ``pq_key_resolver`` is called as ``(issuer, alg, kid)``, and
 ``pq_issuer_key_resolver`` builds one from a map of signers to keys.
+
+A runtime ships its badge at ``BADGE_PATH`` (``.sm/conformance.json``);
+``find_badge(root)`` also accepts the deprecated ``.nanda/conformance.json``
+(SPEC.md §3.2).
 """
 
 from __future__ import annotations
@@ -61,6 +65,12 @@ from sm_conformance.countersign import (
     verify_countersigned,
     verify_countersigned_signatures,
 )
+from sm_conformance.location import (
+    BADGE_LOOKUP_ORDER,
+    BADGE_PATH,
+    LEGACY_BADGE_PATHS,
+    find_badge,
+)
 from sm_conformance.pq import (
     PQ_EXTENSION_KEY,
     PQ_ISSUER_AWARE_ATTR,
@@ -95,6 +105,10 @@ except _PackageNotFoundError:  # running from a source tree, not installed
     __version__ = "0.0.0.dev0"
 
 __all__ = [
+    "BADGE_LOOKUP_ORDER",
+    "BADGE_PATH",
+    "LEGACY_BADGE_PATHS",
+    "find_badge",
     "ED25519_MULTICODEC_PREFIX",
     "MAX_SAFE_INTEGER",
     "RUN_BUILD_KEY",

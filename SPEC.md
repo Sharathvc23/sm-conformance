@@ -2,7 +2,7 @@
 
 **Version (wire):** `sm-conformance/0.1`
 **Status:** Working Draft. Reviewable, not yet frozen.
-**Last updated:** 2026-12-06
+**Last updated:** 2026-12-08
 
 > **Source of truth.** When an implementation disagrees with this specification,
 > the implementation is wrong by definition. Behaviour changes require a PR to
@@ -82,7 +82,7 @@ the context it is presented in — this binding is the assumption every other
 guarantee in this document rests on.
 
 ### 3.2 Publishing the badge
-A runtime ships its badge on disk at `.nanda/conformance.json` (the convention a
+A runtime ships its badge on disk at `.sm/conformance.json` (the convention a
 repository, registry crawler, or CI artifact looks for). A runtime that also serves
 it over HTTP **SHOULD** do so at the canonical URL **`/.well-known/conformance.json`**
 — **unauthenticated**, since the badge is verifiable offline by anyone against the
@@ -91,6 +91,25 @@ purpose. A runtime **SHOULD** advertise that URL from its discovery document (e.
 `conformance` field in the agent's well-known metadata document) so a relying party reaches
 it in one hop. The on-disk path and the served URL are distinct concerns: the file
 is where the artifact lives, `.well-known/` is where discovery metadata is fetched.
+
+**Renamed path (0.6.0).** The on-disk path was renamed to a neutral one. The badge's
+bytes, its wire version `sm-conformance/0.1` and its signature are unchanged; only
+where the file lives changed.
+
+| Old name (deprecated alias) | New name |
+|---|---|
+| `.nanda/conformance.json` | `.sm/conformance.json` |
+
+- A runtime **MUST** write its badge at `.sm/conformance.json`. A runtime that
+  already ships `.nanda/conformance.json` **SHOULD** ship both files, with identical
+  bytes, for one release, and then remove the old one.
+- A reader (a verifier, crawler or CI step) that looks a badge up under a runtime's
+  root **MUST** try `.sm/conformance.json` first and **MUST** then try
+  `.nanda/conformance.json`. When both exist the new path wins. Only a regular file
+  counts. The reference implementation is `sm_conformance.find_badge(root)`, and
+  `sm-verify-badge <directory>` uses it.
+- The old path is a deprecated alias. It is accepted at least until the next minor
+  version after this one (0.7.0) and may be removed after that.
 
 ## 4. Envelope
 

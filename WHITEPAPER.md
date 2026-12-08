@@ -131,7 +131,7 @@ The handoffs are well-defined. A Protocol supplies the vectors; `sm-conformance`
 | Producer | Output | Consumer |
 |---|---|---|
 | any Protocol (`arp`, AAE) | vectors + conformance criteria | the runtime under test, which runs them |
-| the runtime under test | a signed `.nanda/conformance.json` badge via `sm-conformance` | a registry, vendor gate, or regulator |
+| the runtime under test | a signed `.sm/conformance.json` badge via `sm-conformance` (the old `.nanda/conformance.json` path is still read) | a registry, vendor gate, or regulator |
 | a neutral lab / attested CI | a counter-signed or pipeline-attested badge | a registry admitting the runtime to a federation |
 
 `arp` (the Agency Receipt Protocol) is the first consumer: it defines its receipt vectors and conformance criteria, then points at `sm-conformance` for the badge rather than minting its own. Any future Protocol consumes it the same way.

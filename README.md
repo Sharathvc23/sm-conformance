@@ -80,11 +80,18 @@ bring those.
 
 ## Where the badge lives
 
-On disk a runtime ships its badge at `.nanda/conformance.json`. A runtime that
+On disk a runtime ships its badge at `.sm/conformance.json`. A runtime that
 serves it over HTTP **should** do so at the canonical URL **`/.well-known/conformance.json`**
 — unauthenticated (it's verifiable offline by anyone against the embedded `did:key`)
 — and advertise that URL from its discovery doc (a `conformance` field in the
 agent's well-known metadata document). See [`SPEC.md`](./SPEC.md) §3.2.
+
+The path was `.nanda/conformance.json` until 0.5.x. Readers still accept it as a
+deprecated alias, after the new path, at least until 0.7.0:
+`sm_conformance.find_badge(root)` and `sm-verify-badge <directory>` look for
+`.sm/conformance.json` first and then for the old path. The badge bytes are the
+same at either path. A runtime that ships the old file should ship the new one
+next to it for one release.
 
 ## Installation
 
