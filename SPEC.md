@@ -2,7 +2,7 @@
 
 **Version (wire):** `sm-conformance/0.1`
 **Status:** Working Draft. Reviewable, not yet frozen.
-**Last updated:** 2026-12-06
+**Last updated:** 2026-12-08
 
 > **Source of truth.** When an implementation disagrees with this specification,
 > the implementation is wrong by definition. Behaviour changes require a PR to
@@ -82,7 +82,7 @@ the context it is presented in — this binding is the assumption every other
 guarantee in this document rests on.
 
 ### 3.2 Publishing the badge
-A runtime ships its badge on disk at `.nanda/conformance.json` (the convention a
+A runtime ships its badge on disk at `.sm/conformance.json` (the convention a
 repository, registry crawler, or CI artifact looks for). A runtime that also serves
 it over HTTP **SHOULD** do so at the canonical URL **`/.well-known/conformance.json`**
 — **unauthenticated**, since the badge is verifiable offline by anyone against the
@@ -91,6 +91,51 @@ purpose. A runtime **SHOULD** advertise that URL from its discovery document (e.
 `conformance` field in the agent's well-known metadata document) so a relying party reaches
 it in one hop. The on-disk path and the served URL are distinct concerns: the file
 is where the artifact lives, `.well-known/` is where discovery metadata is fetched.
+
+**Renamed path (0.6.0, two phases).** The on-disk path has a new, neutral name. The
+badge's bytes, its wire version `sm-conformance/0.1` and its signature are unchanged;
+only where the file lives changes.
+
+| Old name (deprecated) | New name |
+|---|---|
+| `.nanda/conformance.json` | `.sm/conformance.json` |
+
+- **Writing.** `.sm/conformance.json` is the primary path. Through sm-conformance
+  0.6.x (phase 1) a runtime **SHOULD** write its badge at both paths, with identical
+  bytes, and a runtime that already ships `.nanda/conformance.json` **MUST** keep
+  shipping it next to `.sm/conformance.json`, with identical bytes. From
+  sm-conformance 0.7.0 (phase 2), shipping only `.sm/conformance.json` is the default.
+- **Reading.** A reader (a verifier, crawler or CI step) that looks a badge up under a
+  runtime's root **MUST** try `.sm/conformance.json` first and **MUST** then try
+  `.nanda/conformance.json`. When both exist the new path wins; a reader **SHOULD**
+  report which file it read, and **SHOULD** warn when the other path holds different
+  bytes, because a reader on the other path would see a different badge. A candidate
+  counts when it is a regular file, or a link (at the file or at a directory above
+  it) that resolves to a regular file inside the root. A link that resolves outside
+  the root **MUST** be refused, at either path; it does not fall through to the other
+  path. A link loop, or any other error while looking a path up, **MUST** be refused
+  the same way. A reader **MUST** resolve and check a candidate, then read its bytes
+  once from the checked file and verify exactly those bytes; it **MUST NOT** reopen
+  the candidate by its path, which would follow a link that may have changed. A
+  reader **SHOULD** bound the size of what it reads; the reference implementation
+  refuses a file larger than 4 MiB (`MAX_BADGE_FILE_BYTES`) at either path. The
+  reference implementation is `sm_conformance.lookup_badge(root)`, whose `data`
+  holds the bytes read, and `sm-verify-badge <directory>` uses it.
+- Reading the old path is never removed (see the policy below): a badge is a signed
+  record and may be read long after it was written.
+
+**Deprecation policy** (worded the same in sm-arp, sm-parc, sm-conformance and
+sm-dissociation-receipt):
+
+- **Verifying.** The old names are always accepted when verifying signed or stored
+  data. Signed ledgers, credentials and badges live a long time, so verification of
+  the old names is not removed.
+- **Writing.** The old names stay the default for writing throughout the 0.6.x
+  release line, and the new names are opt-in. The new names become the default in
+  0.7.0.
+- **Badge files.** A runtime that ships `.nanda/conformance.json` keeps shipping it next to
+  `.sm/conformance.json`, with identical bytes, through sm-conformance 0.6.x. From
+  sm-conformance 0.7.0, shipping only `.sm/conformance.json` is the default.
 
 ## 4. Envelope
 
