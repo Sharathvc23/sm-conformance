@@ -9,7 +9,7 @@ Assumptions checked here:
     container (``expected_outcome``), under policy ``classical``;
   * the post-quantum signing input is exactly ``profile id || 0x00 || JCS(payload
     without any 'sig')``, recomputed here WITHOUT the implementation under test,
-    and each stored ML-DSA signature verifies over it with ``cryptography`` alone;
+    and each stored ML-DSA signature verifies over it with the cryptography library alone;
   * each (vector, verifier configuration, policy) reaches the stated verdict and
     the stated post-quantum report.
 
@@ -242,7 +242,7 @@ def test_signing_input_is_the_documented_one(path: Path) -> None:
 
 
 def test_stored_ml_dsa_signature_verifies_with_cryptography_alone() -> None:
-    """pq-01 and pq-12, checked with nothing but ``cryptography`` and ``base58``:
+    """pq-01 and pq-12, checked with nothing but the cryptography and base58 libraries:
     the container layout, the key identifier and the signing input are what the
     specification says, not merely what this package agrees with itself on."""
     require_pq()

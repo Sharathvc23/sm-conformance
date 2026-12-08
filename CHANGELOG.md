@@ -152,7 +152,7 @@ Four confirmed audit findings, each a promise the docs made that the code did no
   (or `xfailed=2`) produced a badge claiming exit 0 — contradicting the verifier's own gate.
   New `derive_exit_status(failed=, errored=, xfailed=)`: 0 iff all three are 0.
 - **Big integers.** Ints with |n| > 2^53−1 escaped `_reject_uncanonicalizable` and surfaced
-  as a raw `jcs` `ValueError` traceback. They are now rejected as `CanonicalizationError`
+  as a raw `ValueError` traceback from the canonicalization library. They are now rejected as `CanonicalizationError`
   (→ `VerificationError` on the verify path) with a clear message, and any residual JCS
   refusal is wrapped the same way. New cross-language vectors: `max-safe-integer-boundary`
   (valid), `integer-above-2^53` / `integer-below-negative-2^53` (invalid).
@@ -196,7 +196,7 @@ count corrected (said 74, suite has 142). Package root now also exports `build_b
 - **SPEC §12.1**: a relying party **MUST NOT** gate freshness on the forgeable, unsigned
   `countersigned_at`; use the signed inner `completed_at`. `method: "verified"` carries no
   fresh signed timestamp.
-- **SPEC §2**: the "why not Sigstore / in-toto / cosign" case (offline, no transparency log
+- **SPEC §2**: the "why not a supply-chain provenance framework" case (offline, no transparency log
   or PKI, dependency-light cross-language verify; they compose as rungs above, not the base).
 
 
@@ -242,7 +242,7 @@ shipping trust-ladder rungs 1 and 2 with an honest, load-bearing verify path.
 - Normative wire format: `SPEC.md` §12.
 
 **Honest canonicalization**
-- `canonical_json` uses **RFC 8785 (JCS)** via the `jcs` library — the same library
+- `canonical_json` uses **RFC 8785 (JCS)** via a JCS library — the same library
   the `arp` receipt suite uses, so the two cannot diverge.
 - The signed value space is **constrained**: floats, non-ASCII strings, and bytes
   are rejected on *both* the sign and verify paths (`CanonicalizationError`), before
@@ -259,7 +259,7 @@ shipping trust-ladder rungs 1 and 2 with an honest, load-bearing verify path.
   `suite_digest`), with `--require-total-vectors` to demand the field. A badge
   attests *one* run and is not a transferable credential (`SPEC.md` §3.1).
 
-The attested-CI rung (SLSA / Sigstore) is the next slice.
+The attested-CI rung is the next slice.
 
 **Known follow-up**
 - The umbrella's forked `badge.py` (which signs the runtime badges) carries its own

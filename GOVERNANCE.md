@@ -31,4 +31,4 @@ change is a bug.
 
 ## Attribution
 
-*Personal research contributions aligned with [Project NANDA](https://projectnanda.org) standards. [Stellarminds.ai](https://stellarminds.ai)*
+*Personal research contributions. [Stellarminds.ai](https://stellarminds.ai)*
