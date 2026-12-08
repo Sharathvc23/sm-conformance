@@ -38,7 +38,7 @@ actually conforms."** Read the whole model through that lens.
 
 Every new language port of the verifier *joins* this TCB. Verification itself needs
 **no network, no PKI, and no transparency log** — a deliberate design choice
-(`SPEC.md` §2: "why not Sigstore / in-toto / cosign").
+(`SPEC.md` §2: "why not a supply-chain provenance framework").
 
 **Trust boundary:** everything outside the *signed payload* is forgeable. In
 particular `signed_at` and `countersigned_at` sit outside the signature and a holder
@@ -91,7 +91,7 @@ residual risks deliberate rather than open holes:
   = the lab re-checked the signature + counts; `method:"lab-rerun"` = the lab actually
   re-ran the suite and re-stamped a recent run (the only method that strengthens
   freshness). Trust here is trust in the lab's key and policy (T7).
-- **Rung 3 — transparency log (roadmap).** A **Sigstore-style append-only log** layered
+- **Rung 3 — transparency log (roadmap).** An **append-only transparency log** layered
   above the base would give global non-equivocation and a public, monitorable record of
   issuance — closing T9. It is intentionally *not* in the base (which must verify offline
   with no log on the path), but composes cleanly as a higher rung.

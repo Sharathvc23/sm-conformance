@@ -473,7 +473,7 @@ def pq_available() -> bool:
     """Whether the hybrid profile implementation (the ``pq`` extra) can be imported.
 
     ``True`` does not promise that ML-DSA itself is usable: that also needs a
-    ``cryptography`` build with ML-DSA support, which the extra requires. A
+    build of the cryptography library with ML-DSA support, which the extra requires. A
     container whose signature cannot be computed for that reason is reported as
     ``not-checked`` / ``backend-unavailable``.
 

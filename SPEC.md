@@ -42,17 +42,16 @@ Ed25519 signatures per RFC 8032; `did:key` per the W3C did:key method (multibase
 base58btc over multicodec `0xed01 ‖ pubkey32`); canonical JSON aligned with
 RFC 8785 (JCS) for ASCII payloads; SHA-256 per FIPS 180-4. An optional second
 signature uses ML-DSA per FIPS 204 (§16). The badge is the
-verifiable-conformance layer for an internet of independently-built agents
-(aligned with [Project NANDA](https://projectnanda.org) standards).
+verifiable-conformance layer for an internet of independently-built agents.
 
-**Why not Sigstore / in-toto / cosign?** Those are excellent for software *supply-chain*
+**Why not a supply-chain provenance framework?** Such frameworks are excellent for software *supply-chain*
 provenance — "this artifact was built from this source in this pipeline" — and a
 conformance badge composes *under* them (a `lab-rerun` counter-signature can itself be
 produced in an attested CI pipeline; SPEC §11 rung 3). But the badge's job is narrower
 and its constraints are different: it answers "did *this runtime* pass *this suite*,"
 and it must be verifiable by **anyone, fully offline, in any language, with no service
-on the path**. Sigstore presumes a transparency log and Fulcio/OIDC PKI; in-toto
-presumes a layout-and-functionary model; both pull in dependencies and online trust
+on the path**. Some presume a transparency log and a certificate-authority PKI; others
+presume a layout-and-functionary model; both pull in dependencies and online trust
 roots a relying party at internet scale cannot assume. The badge deliberately bottoms
 out on four primitives a 200-line verifier reimplements in any language — Ed25519,
 canonical JSON, SHA-256, `did:key` — with **possession of the key as the only trust
@@ -89,7 +88,7 @@ it over HTTP **SHOULD** do so at the canonical URL **`/.well-known/conformance.j
 — **unauthenticated**, since the badge is verifiable offline by anyone against the
 embedded `did:key`, and gating a public proof behind authentication defeats its
 purpose. A runtime **SHOULD** advertise that URL from its discovery document (e.g. a
-`conformance` field in `/.well-known/nanda-agent.json`) so a relying party reaches
+`conformance` field in the agent's well-known metadata document) so a relying party reaches
 it in one hop. The on-disk path and the served URL are distinct concerns: the file
 is where the artifact lives, `.well-known/` is where discovery metadata is fetched.
 
@@ -292,7 +291,7 @@ A self-signed badge is the bottom rung. For untrusted settings, trust is
 established by one of: (a) **lab re-run** — a neutral party re-runs the suite and
 signs the result; (b) **counter-signed** — the runtime signs, a lab signs the
 runtime's envelope, both verifiable; (c) **attested CI** — the badge is produced
-in a pipeline whose provenance attestation (SLSA, Sigstore, in-toto) the relying
+in a pipeline whose supply-chain provenance attestation the relying
 party trusts. Registry admission **SHOULD** require one of these, not a bare
 self-signature.
 
@@ -355,7 +354,7 @@ stays `1` and the wire version stays `sm-conformance/0.1`.
 
 ## 15. References
 RFC 8032 (Ed25519), RFC 8785 (JCS), RFC 4648 (base64), FIPS 180-4 (SHA-256),
-FIPS 204 (ML-DSA), W3C did:key method, [Project NANDA](https://projectnanda.org).
+FIPS 204 (ML-DSA), W3C did:key method.
 
 ## 16. Post-quantum signatures (optional extension)
 

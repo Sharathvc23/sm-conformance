@@ -1,6 +1,6 @@
 # sm-conformance: Mechanical Compliance for the Internet of AI Agents
 
-*Personal research contribution by [Stellarminds.ai](https://stellarminds.ai), aligned with [Project NANDA](https://projectnanda.org) standards.*
+*Personal research contribution by [Stellarminds.ai](https://stellarminds.ai).*
 
 ---
 
@@ -95,13 +95,13 @@ A self-signed badge proves authorship and asserts a claim; on its own it does no
 |---|---|
 | **Self-signed** | A claim by the holder of the signing key — "I ran the suite, these are the counts." |
 | **Lab counter-signed** | A neutral party re-runs the suite (or verifies the run) and signs an envelope wrapping the runtime's badge. Both signatures verify; the relying party trusts the counter-signer. |
-| **Attested CI** | The badge is produced inside a build pipeline whose provenance attestation (SLSA, Sigstore, in-toto) the relying party trusts. Authenticity derives from the pipeline, not the runtime's self-signature. |
+| **Attested CI** | The badge is produced inside a build pipeline whose supply-chain provenance attestation the relying party trusts. Authenticity derives from the pipeline, not the runtime's self-signature. |
 
 The verifier confirms only the cryptographic contract — signature valid, payload unaltered, digest as expected, pass-gate met. The *social* trust that a run happened is established by the upper rungs. A registry that admits self-signed badges without one of them is making a claim the badge does not substantiate; admission should require lab re-run, counter-signature, or attested CI.
 
 ## 6. Where This Fits
 
-The portfolio organizes into four trust tiers, each aligned with a Project NANDA pillar. `sm-conformance` is **orthogonal to all of them** — not a tier, but the substrate that lets any tier prove it is honestly implemented:
+The portfolio organizes into four trust tiers, each aligned with one of the four Internet of Agents pillars (§8). `sm-conformance` is **orthogonal to all of them** — not a tier, but the substrate that lets any tier prove it is honestly implemented:
 
 ```
   +-----------------------------------------------------------+      +-----------------+
@@ -136,9 +136,9 @@ The handoffs are well-defined. A Protocol supplies the vectors; `sm-conformance`
 
 `arp` (the Agency Receipt Protocol) is the first consumer: it defines its receipt vectors and conformance criteria, then points at `sm-conformance` for the badge rather than minting its own. Any future Protocol consumes it the same way.
 
-## 8. NANDA Alignment
+## 8. Internet of Agents Alignment
 
-[Project NANDA](https://projectnanda.org) defines four pillars the open Internet of Agents must solve: **DNS** (discovery), **CA** (decentralized identity), **Orchestration** (dynamic routing), and **Attestation** (verifiable evidence). The trust those pillars promise is only real if the runtimes implementing them are *actually* conformant — and that is not something the pillars check for themselves.
+An open Internet of Agents must solve four pillars: **DNS** (discovery), **CA** (decentralized identity), **Orchestration** (dynamic routing), and **Attestation** (verifiable evidence). The trust those pillars promise is only real if the runtimes implementing them are *actually* conformant — and that is not something the pillars check for themselves.
 
 `sm-conformance` is the mechanical check beneath them. A registry implementing the DNS pillar should not admit a runtime on a free-text claim; it should demand a verifiable badge. A federation built on the CA pillar's decentralized identities still needs to know those identities belong to conformant runtimes. Conformance is what turns "this runtime says it speaks the protocol" into "this runtime proved it" — the precondition for trusting any pillar across an organizational boundary.
 
@@ -146,7 +146,7 @@ The handoffs are well-defined. A Protocol supplies the vectors; `sm-conformance`
 
 Items deferred from v0.1, in rough priority order:
 
-1. **Attested-CI tooling.** Counter-signature (rung 2) ships — `counter_sign` / `verify_countersigned`, with the normative envelope in SPEC.md §12. Reference tooling for the attested-CI rung (SLSA, Sigstore) is the next slice.
+1. **Attested-CI tooling.** Counter-signature (rung 2) ships — `counter_sign` / `verify_countersigned`, with the normative envelope in SPEC.md §12. Reference tooling for the attested-CI rung is the next slice.
 2. **A conformance registry.** A registry at `labs.stellarminds.ai/conformance` whose admission is gated on a lab re-run, counter-signed badge, or trusted CI attestation — never a bare self-signature.
 3. **Multi-language reference verifiers.** The vectors are language-agnostic; reference verifiers in TypeScript, Go, and Rust would let non-Python runtimes verify badges natively.
 
@@ -160,10 +160,10 @@ The canonical encoding is RFC 8785 (JCS) over a constrained value space, and sch
 |---|---|
 | [`arp`](https://github.com/Sharathvc23/sm-arp) | Agency Receipt Protocol — first consumer; defines receipt vectors, points here for its badge |
 | [`sm-attest-viewer`](https://github.com/Sharathvc23/sm-attest-viewer) | Reference renderer for AAE action-envelope streams. |
-| [`sm-bridge`](https://github.com/Sharathvc23/sm-bridge) | NANDA-compatible registry endpoints + Quilt delta sync — a natural consumer of badges at admission. |
+| [`sm-bridge`](https://github.com/Sharathvc23/sm-bridge) | Registry endpoints + Quilt delta sync — a natural consumer of badges at admission. |
 
 ---
 
 *First published: 2026-05-31 | Last modified: 2026-12-06*
 
-*Personal research contributions aligned with [Project NANDA](https://projectnanda.org) standards. [Stellarminds.ai](https://stellarminds.ai)*
+*Personal research contributions. [Stellarminds.ai](https://stellarminds.ai)*

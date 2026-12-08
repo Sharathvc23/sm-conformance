@@ -237,7 +237,7 @@ def test_countersigned_hybrid_without_the_extra(no_pq: None) -> None:
 
 def test_profile_installed_but_ml_dsa_backend_unusable(monkeypatch: pytest.MonkeyPatch) -> None:
     """The other way a backend goes missing: the profile implementation is there
-    but its ML-DSA backend is not (a ``cryptography`` build without ML-DSA).
+    but its ML-DSA backend is not (a cryptography-library build without ML-DSA).
     Checks that need no cryptography are still made; the signature is not."""
     require_pq()
     monkeypatch.setitem(sys.modules, "sm_signing.backends.mldsa", None)

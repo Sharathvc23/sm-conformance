@@ -16,7 +16,7 @@ bring those.
 - **Offline-verifiable attestation.** A badge is an Ed25519 signature over an
   RFC 8785 (JCS) canonical JSON payload, with the signed value space constrained
   to ASCII strings, integers, booleans, and null so two implementations cannot
-  diverge; verification needs only the embedded `did:key` and `cryptography` — no
+  diverge; verification needs only the embedded `did:key` and an Ed25519 verifier — no
   network, no proprietary service.
 - **Load-bearing structure.** `verify_envelope` validates the payload against the
   JSON Schema *on the verify path* — a malformed-but-signed badge is rejected, not
@@ -83,8 +83,8 @@ bring those.
 On disk a runtime ships its badge at `.nanda/conformance.json`. A runtime that
 serves it over HTTP **should** do so at the canonical URL **`/.well-known/conformance.json`**
 — unauthenticated (it's verifiable offline by anyone against the embedded `did:key`)
-— and advertise that URL from its discovery doc (a `conformance` field in
-`/.well-known/nanda-agent.json`). See [`SPEC.md`](./SPEC.md) §3.2.
+— and advertise that URL from its discovery doc (a `conformance` field in the
+agent's well-known metadata document). See [`SPEC.md`](./SPEC.md) §3.2.
 
 ## Installation
 
@@ -296,4 +296,4 @@ release installed, checks that release against them.
 
 *First published: 2026-05-31 | Last modified: 2026-12-06*
 
-*Personal research contributions aligned with [Project NANDA](https://projectnanda.org) standards. [Stellarminds.ai](https://stellarminds.ai)*
+*Personal research contributions. [Stellarminds.ai](https://stellarminds.ai)*
