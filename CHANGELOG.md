@@ -5,8 +5,8 @@
 ### Changed
 
 - **The badge's on-disk path has a new name, `.sm/conformance.json`** (SPEC §3.2). It
-  was `.nanda/conformance.json`. During 0.6.x a runtime writes the badge at both
-  paths, with identical bytes; from 0.7.0 the new path alone is the default. The
+  was `.nanda/conformance.json`. Through 0.6.x a runtime writes the badge at both
+  paths, with identical bytes; from 0.7.0 shipping only the new path is the default. The
   badge's bytes, its wire version `sm-conformance/0.1` and its signature do not
   change; only where the file lives does.
 
@@ -18,11 +18,19 @@
   for `.sm/conformance.json` first and then for the old `.nanda/conformance.json`; the
   new path wins when both exist, and `lookup_badge` reports whether the other file has
   different bytes. A link at either path that resolves outside the root is refused
-  (`BadgeLocationError`); a link that stays inside the root is followed.
+  (`BadgeLocationError`); a link that stays inside the root is followed. A link
+  loop or any other error while looking is refused the same way, and so is a file
+  larger than `MAX_BADGE_FILE_BYTES` (4 MiB) at either path. The badge is read once:
+  the candidate is resolved and checked, the checked file is opened, the path is
+  resolved again and must still name the opened file, and the bytes are returned in
+  `BadgeLookup.data`. `BadgeLookup.path` (and `find_badge`) is that resolved real file,
+  inside the root; `BadgeLookup.candidate` is the path as found. The CLI verifies exactly those bytes and never reopens the path,
+  so a link swapped after the check cannot change what is verified.
 - `sm-verify-badge` (and `python -m sm_conformance`) accepts a runtime's root
   directory as well as a badge file. It reads the badge through `lookup_badge`, says
   on stderr which file it read, and warns when the other path holds different bytes.
-  A link out of the directory, or a directory with no badge at either path, exits 2.
+  A link out of the directory, a link loop, a file over 4 MiB, or a directory with no
+  badge at either path exits 2, with a message and no traceback.
 - Tests: `tests/test_badge_location.py`.
 
 No code in this repository writes a badge file to a runtime's root (the vector
@@ -39,9 +47,9 @@ sm-dissociation-receipt):
 - **Writing.** The old names stay the default for writing throughout the 0.6.x
   release line, and the new names are opt-in. The new names become the default in
   0.7.0.
-- **Badge files.** A repository that ships `.nanda/conformance.json` ships
-  `.sm/conformance.json` next to it, with identical bytes, through the 0.7.x release
-  line.
+- **Badge files.** A runtime that ships `.nanda/conformance.json` keeps shipping it next to
+  `.sm/conformance.json`, with identical bytes, through sm-conformance 0.6.x. From
+  sm-conformance 0.7.0, shipping only `.sm/conformance.json` is the default.
 
 The stored vectors are byte-identical.
 

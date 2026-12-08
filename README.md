@@ -87,12 +87,14 @@ serves it over HTTP **should** do so at the canonical URL **`/.well-known/confor
 agent's well-known metadata document). See [`SPEC.md`](./SPEC.md) §3.2.
 
 The path was `.nanda/conformance.json` until 0.5.x. The rename has two phases:
-during 0.6.x a runtime writes the badge at both paths with identical bytes, and from
-0.7.0 the new path alone is the default. Readers always accept the old path, after
+through 0.6.x a runtime writes the badge at both paths with identical bytes, and
+from 0.7.0 shipping only the new path is the default. Readers always accept the old path, after
 the new one: `sm_conformance.find_badge(root)` / `lookup_badge(root)` and
 `sm-verify-badge <directory>` look for `.sm/conformance.json` first and then for the
 old path. The CLI says which file it read, warns when the other path holds different
-bytes, and refuses a path that is a link leading outside the directory. The badge
+bytes, and refuses (exit 2) a path that is a link leading outside the directory, a
+link loop, or a file larger than 4 MiB. It reads the badge once and verifies exactly
+the bytes it read. The badge
 bytes are the same at either path.
 
 **Deprecation policy** (worded the same in sm-arp, sm-parc, sm-conformance and
@@ -104,9 +106,9 @@ sm-dissociation-receipt):
 - **Writing.** The old names stay the default for writing throughout the 0.6.x
   release line, and the new names are opt-in. The new names become the default in
   0.7.0.
-- **Badge files.** A repository that ships `.nanda/conformance.json` ships
-  `.sm/conformance.json` next to it, with identical bytes, through the 0.7.x release
-  line.
+- **Badge files.** A runtime that ships `.nanda/conformance.json` keeps shipping it next to
+  `.sm/conformance.json`, with identical bytes, through sm-conformance 0.6.x. From
+  sm-conformance 0.7.0, shipping only `.sm/conformance.json` is the default.
 
 ## Installation
 

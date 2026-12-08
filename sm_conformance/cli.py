@@ -43,7 +43,9 @@ A directory is read as a runtime's root: the badge is looked up at
 ``.sm/conformance.json`` and then at the deprecated ``.nanda/conformance.json``
 (:func:`sm_conformance.location.lookup_badge`). A note on stderr names the file
 that was read; a warning follows when the other path holds different bytes. A
-path that is a link leading outside the directory is refused (exit 2).
+path that is a link leading outside the directory, a link loop, or a file larger
+than MAX_BADGE_FILE_BYTES (4 MiB) is refused (exit 2). The badge is read once and
+the bytes read are the bytes verified.
 """
 
 from __future__ import annotations
@@ -64,6 +66,7 @@ from sm_conformance.location import (
     BadgeLocationError,
     lookup_badge,
 )
+from sm_conformance.location import MAX_BADGE_FILE_BYTES as _LOOKUP_MAX_BADGE_FILE_BYTES
 from sm_conformance.pq import (
     MAX_PUB_CHARS,
     PQ_KEY_INLINE,
@@ -82,8 +85,10 @@ if TYPE_CHECKING:
 #: Largest key file this command reads, in bytes.
 MAX_KEY_FILE_BYTES = 4 * 1024 * 1024
 
-#: Largest badge file this command reads, in bytes.
-MAX_BADGE_FILE_BYTES = 4 * 1024 * 1024
+#: Largest badge file this command reads, in bytes (4 MiB; the same limit as
+#: :data:`sm_conformance.location.MAX_BADGE_FILE_BYTES`, which bounds a badge read
+#: from a runtime's root directory).
+MAX_BADGE_FILE_BYTES = _LOOKUP_MAX_BADGE_FILE_BYTES
 
 _PIN_ALGS = ("ml-dsa-44", "ml-dsa-65", "ml-dsa-87")
 _KID_RE = re.compile(r"sha256:[0-9a-f]{64}")
@@ -112,6 +117,11 @@ def _load_badge_file(path: str) -> Any:
         raise _BadgeFileError(f"cannot read {path}: {exc.strerror or exc}") from exc
     if len(data) > MAX_BADGE_FILE_BYTES:
         raise _BadgeFileError(f"{path} is larger than {MAX_BADGE_FILE_BYTES} bytes")
+    return _parse_badge_bytes(data, path)
+
+
+def _parse_badge_bytes(data: bytes, path: str) -> Any:
+    """The JSON value in ``data``, the bytes of the badge file ``path``."""
     try:
         return json.loads(data.decode("utf-8"))
     except UnicodeDecodeError as exc:
@@ -122,38 +132,42 @@ def _load_badge_file(path: str) -> Any:
         raise _BadgeFileError(f"invalid JSON: {path} is nested too deeply") from exc
 
 
-def _resolve_badge_path(path: str) -> str:
-    """The badge file to read for the ``path`` argument.
+def _load_badge(path: str) -> Any:
+    """The JSON value of the badge named by the ``path`` argument.
 
-    A file is read as given. A directory is a runtime's root: the badge is
-    looked up there, ``.sm/conformance.json`` first and then the deprecated
-    ``.nanda/conformance.json``. Which file was read is reported on stderr, with a
-    warning when the other path holds a badge with different bytes.
+    A file is read as given. A directory is a runtime's root: the badge is looked
+    up there, ``.sm/conformance.json`` first and then the deprecated
+    ``.nanda/conformance.json``, and read once by :func:`lookup_badge`. The bytes it
+    returns are the ones parsed and verified; the path is never opened again, so a
+    link swapped after the lookup cannot change what is verified. Which file was
+    read is reported on stderr, with a warning when the other path holds a badge
+    with different bytes.
     """
     if not Path(path).is_dir():
-        return path
+        return _load_badge_file(path)
     try:
         found = lookup_badge(path)
     except BadgeLocationError as exc:
         raise _BadgeFileError(f"cannot read {path}: {exc}") from exc
-    if found.path is None:
+    if found.path is None or found.candidate is None or found.data is None:
         tried = " or ".join(BADGE_LOOKUP_ORDER)
         raise _BadgeFileError(f"cannot read {path}: it is a directory with no badge at {tried}")
     if found.legacy:
         print(
-            f"note: badge read from the deprecated path {found.path}; ship it at {BADGE_PATH} too",
+            f"note: badge read from the deprecated path {found.candidate}; "
+            f"ship it at {BADGE_PATH} too",
             file=sys.stderr,
         )
     else:
-        print(f"note: badge read from {found.path}", file=sys.stderr)
+        print(f"note: badge read from {found.candidate}", file=sys.stderr)
     if found.differs:
         others = ", ".join(str(p) for p in found.others)
         print(
-            f"warning: {others} also holds a badge, with different bytes; {found.path} was "
+            f"warning: {others} also holds a badge, with different bytes; {found.candidate} was "
             "verified. A reader that looks only at the other path sees a different badge.",
             file=sys.stderr,
         )
-    return str(found.path)
+    return _parse_badge_bytes(found.data, str(found.candidate))
 
 
 def _load_key_file(path: str, option: str) -> dict[str, Any]:
@@ -461,7 +475,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        envelope = _load_badge_file(_resolve_badge_path(args.path))
+        envelope = _load_badge(args.path)
     except _BadgeFileError as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 2

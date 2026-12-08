@@ -100,11 +100,11 @@ only where the file lives changes.
 |---|---|
 | `.nanda/conformance.json` | `.sm/conformance.json` |
 
-- **Writing (phase 1, 0.6.x).** A runtime **SHOULD** write its badge at both paths,
-  with identical bytes; `.sm/conformance.json` is the primary path. A runtime that
-  already ships `.nanda/conformance.json` **MUST** keep shipping it next to the new
-  file, with identical bytes, through the 0.7.x release line. From 0.7.0 (phase 2)
-  writing only `.sm/conformance.json` is the default.
+- **Writing.** `.sm/conformance.json` is the primary path. Through sm-conformance
+  0.6.x (phase 1) a runtime **SHOULD** write its badge at both paths, with identical
+  bytes, and a runtime that already ships `.nanda/conformance.json` **MUST** keep
+  shipping it next to `.sm/conformance.json`, with identical bytes. From
+  sm-conformance 0.7.0 (phase 2), shipping only `.sm/conformance.json` is the default.
 - **Reading.** A reader (a verifier, crawler or CI step) that looks a badge up under a
   runtime's root **MUST** try `.sm/conformance.json` first and **MUST** then try
   `.nanda/conformance.json`. When both exist the new path wins; a reader **SHOULD**
@@ -113,8 +113,14 @@ only where the file lives changes.
   counts when it is a regular file, or a link (at the file or at a directory above
   it) that resolves to a regular file inside the root. A link that resolves outside
   the root **MUST** be refused, at either path; it does not fall through to the other
-  path. The reference implementation is `sm_conformance.lookup_badge(root)` /
-  `find_badge(root)`, and `sm-verify-badge <directory>` uses it.
+  path. A link loop, or any other error while looking a path up, **MUST** be refused
+  the same way. A reader **MUST** resolve and check a candidate, then read its bytes
+  once from the checked file and verify exactly those bytes; it **MUST NOT** reopen
+  the candidate by its path, which would follow a link that may have changed. A
+  reader **SHOULD** bound the size of what it reads; the reference implementation
+  refuses a file larger than 4 MiB (`MAX_BADGE_FILE_BYTES`) at either path. The
+  reference implementation is `sm_conformance.lookup_badge(root)`, whose `data`
+  holds the bytes read, and `sm-verify-badge <directory>` uses it.
 - Reading the old path is never removed (see the policy below): a badge is a signed
   record and may be read long after it was written.
 
@@ -127,9 +133,9 @@ sm-dissociation-receipt):
 - **Writing.** The old names stay the default for writing throughout the 0.6.x
   release line, and the new names are opt-in. The new names become the default in
   0.7.0.
-- **Badge files.** A repository that ships `.nanda/conformance.json` ships
-  `.sm/conformance.json` next to it, with identical bytes, through the 0.7.x release
-  line.
+- **Badge files.** A runtime that ships `.nanda/conformance.json` keeps shipping it next to
+  `.sm/conformance.json`, with identical bytes, through sm-conformance 0.6.x. From
+  sm-conformance 0.7.0, shipping only `.sm/conformance.json` is the default.
 
 ## 4. Envelope
 
